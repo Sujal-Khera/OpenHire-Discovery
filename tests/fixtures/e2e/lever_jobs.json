@@ -1,0 +1,39 @@
+[
+  {
+    "id": "lev-backend-intern",
+    "text": "Backend Developer Intern",
+    "categories": {
+      "team": "Engineering",
+      "department": "Platform",
+      "location": "Bengaluru, India",
+      "allLocations": ["Bengaluru, India"],
+      "commitment": "Internship"
+    },
+    "description": "<div><p>Build backend APIs and services.</p></div>",
+    "descriptionPlain": "Build backend APIs and services with Python, FastAPI, SQL, and REST APIs. Work on databases, microservices, and server-side systems.",
+    "additional": "<p>Mentorship and a learning budget.</p>",
+    "additionalPlain": "Mentorship and a learning budget.",
+    "lists": [
+      {
+        "text": "Requirements",
+        "content": "<ul><li>Python</li><li>FastAPI</li><li>SQL</li><li>REST APIs</li></ul>"
+      }
+    ],
+    "hostedUrl": "https://jobs.lever.co/backendco/lev-backend-intern",
+    "applyUrl": "https://jobs.lever.co/backendco/lev-backend-intern/apply",
+    "workplaceType": "hybrid",
+    "createdAt": 1735689600000,
+    "updatedAt": 1735776000000
+  },
+  {
+    "id": "lev-warehouse",
+    "text": "Warehouse Operator",
+    "categories": {
+      "location": "Bengaluru, India",
+      "commitment": "Full-time"
+    },
+    "descriptionPlain": "Move pallets and manage inventory in a warehouse.",
+    "hostedUrl": "https://jobs.lever.co/backendco/lev-warehouse",
+    "applyUrl": "https://jobs.lever.co/backendco/lev-warehouse/apply"
+  }
+]

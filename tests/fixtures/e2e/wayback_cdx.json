@@ -1,0 +1,6 @@
+[
+  ["timestamp", "original", "statuscode"],
+  ["20250601000000", "https://boards.greenhouse.io/dataco", "200"],
+  ["20250101000000", "https://jobs.lever.co/backendco", "200"],
+  ["20240101000000", "https://jobs.lever.co/backendco/job-1", "200"]
+]

@@ -1,0 +1,15 @@
+{
+  "jobs": [
+    {
+      "id": 201,
+      "internal_job_id": 9001,
+      "title": "Backend Developer Intern",
+      "location": {"name": "Remote - India"},
+      "absolute_url": "https://boards.greenhouse.io/dataco/jobs/201",
+      "content": "&lt;p&gt;Build backend APIs with Python, FastAPI, SQL, and REST APIs.&lt;/p&gt;&lt;h3&gt;Responsibilities&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Build services&lt;/li&gt;&lt;li&gt;Own data quality&lt;/li&gt;&lt;/ul&gt;&lt;h3&gt;Qualifications&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;li&gt;SQL&lt;/li&gt;&lt;/ul&gt;",
+      "departments": [{"id": 1, "name": "Engineering"}],
+      "offices": [{"id": 2, "name": "Remote - India"}],
+      "updated_at": "2026-02-03T04:05:06Z"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "apiVersion": "1",
+  "jobs": [
+    {
+      "id": "ash-backend-intern",
+      "title": "Backend Engineering Intern",
+      "department": "Engineering",
+      "team": "Platform",
+      "employmentType": "Intern",
+      "location": "Pune, India",
+      "secondaryLocations": [],
+      "publishedAt": "2026-04-05T06:07:08.123+00:00",
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "Onsite",
+      "jobUrl": "https://jobs.ashbyhq.com/cloudco/ash-backend-intern",
+      "applyUrl": "https://jobs.ashbyhq.com/cloudco/ash-backend-intern/application",
+      "descriptionHtml": "<h3>What you'll do</h3><ul><li>Build backend APIs with Python, FastAPI, SQL, and REST APIs</li><li>Ship production services</li></ul>",
+      "descriptionPlain": "What you'll do\nBuild backend APIs with Python, FastAPI, SQL, and REST APIs\nShip production services"
+    }
+  ]
+}

@@ -1,0 +1,640 @@
+"""Common ATS adapter contract used by the polling engine.
+
+Adapters are the only place that know an ATS response format. The orchestrator
+works with normalized :class:`~openhire.models.NormalizedJob` records and never
+parses provider payloads itself.
+
+All adapters share the same retry/backoff policy and polite HTTP behaviour. The
+polling engine supplies a shared ``httpx.AsyncClient`` and enforces concurrency
+limits; adapters only make the request for one board inventory.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import random
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, ClassVar, Iterable, Mapping
+from urllib.parse import quote, urlsplit
+
+import httpx
+from bs4 import BeautifulSoup
+
+from ..board_validator import BoardValidationResult
+from ..discovery import candidate_board_from_url, extract_company_name_from_payload
+from ..models import (
+    BoardStatus,
+    CandidateBoard,
+    CompanyBoard,
+    NormalizedJob,
+    utc_now,
+)
+
+UTC = timezone.utc
+
+DEFAULT_USER_AGENT = "OpenHireDiscovery/0.1 (+https://github.com/openhire-discovery)"
+
+
+class ATSAdapterError(RuntimeError):
+    """A provider/board error that the polling engine can classify safely."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        board_status: BoardStatus | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.board_status = board_status
+
+
+@dataclass
+class FetchJobsResult:
+    """Normalized inventory plus diagnostics for one board request.
+
+    A transport or payload error is returned instead of raised so that one board
+    can never terminate a polling run.
+    """
+
+    jobs: list[NormalizedJob] = field(default_factory=list)
+    http_status: int | None = None
+    endpoint: str | None = None
+    company_name: str | None = None
+    error: str | None = None
+    error_status: BoardStatus | None = None
+    raw_count: int = 0
+    skipped_count: int = 0
+
+
+def as_str(value: Any) -> str | None:
+    """Return a stripped string or ``None`` without inventing values."""
+
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def as_identifier(value: Any) -> str | None:
+    """Return a stable identifier string for string/int provider IDs."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (str, int)):
+        stripped = str(value).strip()
+        return stripped or None
+    return None
+
+
+def dedupe_strings(values: Iterable[Any]) -> list[str]:
+    """Collect non-empty strings in their original order."""
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        text = as_str(value)
+        if text is None or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return result
+
+
+def parse_epoch_millis(value: Any) -> datetime | None:
+    """Parse Lever's millisecond epoch timestamps (also accepts seconds)."""
+
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+    elif isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        return None
+
+    if number <= 0:
+        return None
+    if number >= 100_000_000_000:
+        number /= 1000.0
+    try:
+        return datetime.fromtimestamp(number, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def parse_iso_datetime(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp returned by an ATS."""
+
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def normalize_title(value: Any) -> str | None:
+    """Return a stable, case-folded title for matching and de-duplication.
+
+    This is deliberately conservative: it only normalizes whitespace and
+    punctuation. It never rewrites the original title, which is retained in
+    ``job_title``.
+    """
+
+    text = as_str(value)
+    if text is None:
+        return None
+    cleaned = "".join(
+        character if character.isalnum() else " " for character in text.casefold()
+    )
+    normalized = " ".join(cleaned.split())
+    return normalized or None
+
+
+def html_to_text(value: Any) -> str | None:
+    """Convert ATS HTML into readable plain text.
+
+    Greenhouse can return HTML-escaped content (``&lt;p&gt;``), so entities are
+    unescaped before parsing. Headings, paragraphs, list items, and line breaks
+    are retained as separate lines; all qualifications and responsibilities are
+    kept. No semantic sections are dropped.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+
+    soup = BeautifulSoup(html.unescape(value), "html.parser")
+    for tag in soup.find_all(["script", "style"]):
+        tag.decompose()
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for item in soup.find_all("li"):
+        item.insert(0, "• ")
+    for block in soup.find_all(
+        ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "tr"]
+    ):
+        block.insert_after("\n")
+
+    lines = [line.strip() for line in soup.get_text("\n").splitlines()]
+    cleaned: list[str] = []
+    for line in lines:
+        if not line:
+            continue
+        if cleaned and line == cleaned[-1] and line in {"•", "-"}:
+            continue
+        cleaned.append(line)
+    return "\n".join(cleaned) or None
+
+
+def as_str_list(value: Any) -> list[str]:
+    """Normalize a provider list of strings or ``{"name": ...}`` objects."""
+
+    if not isinstance(value, list):
+        return []
+    texts: list[str] = []
+    for item in value:
+        if isinstance(item, str):
+            texts.append(item)
+        elif isinstance(item, Mapping):
+            for key in ("location", "name", "label"):
+                nested = item.get(key)
+                if isinstance(nested, str) and nested.strip():
+                    texts.append(nested)
+                    break
+                if isinstance(nested, Mapping):
+                    for nested_key in ("name", "label", "location"):
+                        label = nested.get(nested_key)
+                        if isinstance(label, str) and label.strip():
+                            texts.append(label)
+                            break
+                    break
+    return dedupe_strings(texts)
+
+
+class BaseATSAdapter(ABC):
+    """Shared contract from masterplan Section 6.5."""
+
+    platform: ClassVar[str]
+    display_name: ClassVar[str]
+    board_url_template: ClassVar[str]
+    jobs_api_url_template: ClassVar[str]
+
+    def __init__(
+        self,
+        *,
+        timeout: float = 20.0,
+        max_retries: int = 2,
+        backoff_base: float = 1.0,
+        backoff_max: float = 30.0,
+        jitter: float = 0.25,
+        user_agent: str = DEFAULT_USER_AGENT,
+        follow_redirects: bool = True,
+    ) -> None:
+        self.timeout = timeout
+        self.max_retries = max(0, max_retries)
+        self.backoff_base = max(0.0, backoff_base)
+        self.backoff_max = max(0.0, backoff_max)
+        self.jitter = max(0.0, jitter)
+        self.user_agent = user_agent
+        self.follow_redirects = follow_redirects
+
+    # ------------------------------------------------------------------
+    # Identity and URLs
+    # ------------------------------------------------------------------
+
+    def identify_board(
+        self, candidate: CandidateBoard | CompanyBoard | str
+    ) -> CandidateBoard | None:
+        """Return a normalized candidate when it belongs to this platform."""
+
+        if isinstance(candidate, CandidateBoard):
+            if candidate.ats_platform.strip().lower() != self.platform:
+                return None
+            if not candidate.board_identifier.strip():
+                return None
+            return candidate.model_copy(update={"ats_platform": self.platform})
+
+        if isinstance(candidate, CompanyBoard):
+            if candidate.ats_platform.strip().lower() != self.platform:
+                return None
+            if not candidate.board_identifier.strip():
+                return None
+            return CandidateBoard(
+                ats_platform=self.platform,
+                board_identifier=candidate.board_identifier,
+                candidate_url=candidate.board_url,
+                discovery_source=candidate.discovery_source or "adapter",
+                source_url=candidate.source_url,
+                source_timestamp=candidate.source_timestamp,
+                discovered_at=candidate.first_discovered_at,
+                metadata=dict(candidate.metadata),
+            )
+
+        if isinstance(candidate, str):
+            parsed = candidate_board_from_url(
+                candidate, discovery_source="adapter"
+            )
+            if parsed is None or parsed.ats_platform != self.platform:
+                return None
+            return parsed
+
+        return None
+
+    def _candidate_for_result(
+        self, board: CandidateBoard | CompanyBoard | str
+    ) -> CandidateBoard:
+        identified = self.identify_board(board)
+        if identified is not None:
+            return identified
+        if isinstance(board, CandidateBoard):
+            return board
+        if isinstance(board, CompanyBoard):
+            return CandidateBoard(
+                ats_platform=board.ats_platform,
+                board_identifier=board.board_identifier,
+                candidate_url=board.board_url,
+                discovery_source=board.discovery_source or "adapter",
+                source_url=board.source_url,
+                source_timestamp=board.source_timestamp,
+                discovered_at=board.first_discovered_at,
+                metadata=dict(board.metadata),
+            )
+        return CandidateBoard(
+            ats_platform=self.platform,
+            board_identifier="",
+            candidate_url=str(board),
+            discovery_source="adapter",
+        )
+
+    def build_board_url(self, identifier: str) -> str:
+        return self.board_url_template.format(
+            identifier=quote(identifier, safe="")
+        )
+
+    def build_jobs_url(self, board: CandidateBoard | CompanyBoard | str) -> str:
+        candidate = self.identify_board(board)
+        if candidate is None:
+            raise ValueError(
+                f"Board does not belong to the {self.platform} adapter"
+            )
+        return self.jobs_api_url_template.format(
+            identifier=quote(candidate.board_identifier, safe="")
+        )
+
+    def endpoint_host(self, board: CandidateBoard | CompanyBoard | str) -> str:
+        return urlsplit(self.build_jobs_url(board)).hostname or self.platform
+
+    # ------------------------------------------------------------------
+    # Network policy
+    # ------------------------------------------------------------------
+
+    async def _request_json(
+        self,
+        url: str,
+        *,
+        client: httpx.AsyncClient,
+    ) -> tuple[Any, int]:
+        """Request JSON with bounded retries, backoff, jitter, and 429 handling."""
+
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await client.get(url, timeout=self.timeout)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if attempt >= self.max_retries:
+                    raise ATSAdapterError(
+                        f"Network error: {type(exc).__name__}: {exc}",
+                        board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+                    ) from exc
+                await asyncio.sleep(self._retry_delay(attempt))
+                continue
+
+            status = response.status_code
+
+            if status == 429:
+                if attempt >= self.max_retries:
+                    raise ATSAdapterError(
+                        "HTTP 429 rate limited",
+                        http_status=status,
+                        board_status=BoardStatus.RATE_LIMITED,
+                    )
+                await asyncio.sleep(
+                    self._retry_delay(
+                        attempt, retry_after=self._retry_after_seconds(response)
+                    )
+                )
+                continue
+
+            if status >= 500:
+                if attempt >= self.max_retries:
+                    raise ATSAdapterError(
+                        f"HTTP {status}",
+                        http_status=status,
+                        board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+                    )
+                await asyncio.sleep(self._retry_delay(attempt))
+                continue
+
+            if status in (400, 404, 410):
+                raise ATSAdapterError(
+                    f"HTTP {status}",
+                    http_status=status,
+                    board_status=BoardStatus.INVALID,
+                )
+
+            if status in (401, 403):
+                raise ATSAdapterError(
+                    f"HTTP {status} prevented inventory retrieval",
+                    http_status=status,
+                    board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+                )
+
+            if status != 200:
+                raise ATSAdapterError(
+                    f"Unexpected HTTP {status}",
+                    http_status=status,
+                    board_status=BoardStatus.UNSUPPORTED,
+                )
+
+            try:
+                return response.json(), status
+            except ValueError as exc:
+                raise ATSAdapterError(
+                    "Response body is not valid JSON",
+                    http_status=status,
+                    board_status=BoardStatus.UNSUPPORTED,
+                ) from exc
+
+        raise ATSAdapterError(
+            "Request failed",
+            board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+        )
+
+    def _retry_delay(
+        self, attempt: int, *, retry_after: float | None = None
+    ) -> float:
+        delay = min(self.backoff_max, self.backoff_base * (2**attempt))
+        if retry_after is not None:
+            delay = max(delay, retry_after)
+        delay = min(self.backoff_max, delay)
+        if self.jitter > 0:
+            delay += random.uniform(0, self.jitter)
+        return max(0.0, delay)
+
+    @staticmethod
+    def _retry_after_seconds(response: httpx.Response) -> float | None:
+        value = response.headers.get("Retry-After")
+        if not value:
+            return None
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            try:
+                parsed = parsedate_to_datetime(value)
+            except (TypeError, ValueError):
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return max(0.0, (parsed - utc_now()).total_seconds())
+
+    # ------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------
+
+    async def validate_board(
+        self,
+        board: CandidateBoard | CompanyBoard | str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> BoardValidationResult:
+        candidate = self._candidate_for_result(board)
+        if self.identify_board(candidate) is None:
+            return BoardValidationResult(
+                candidate=candidate,
+                board_status=BoardStatus.UNSUPPORTED,
+                validated_at=utc_now(),
+                board_url=candidate.candidate_url,
+                error=f"Unsupported ATS platform: {candidate.ats_platform}",
+            )
+
+        if client is not None:
+            return await self._validate_board(candidate, client)
+
+        async with httpx.AsyncClient(
+            follow_redirects=self.follow_redirects,
+            headers={"User-Agent": self.user_agent},
+        ) as owned_client:
+            return await self._validate_board(candidate, owned_client)
+
+    async def _validate_board(
+        self, candidate: CandidateBoard, client: httpx.AsyncClient
+    ) -> BoardValidationResult:
+        endpoint = self.build_jobs_url(candidate)
+        try:
+            payload, http_status = await self._request_json(
+                endpoint, client=client
+            )
+            raw_jobs = self._extract_raw_jobs(payload)
+        except ATSAdapterError as exc:
+            return BoardValidationResult(
+                candidate=candidate,
+                board_status=exc.board_status
+                or BoardStatus.TEMPORARILY_UNAVAILABLE,
+                validated_at=utc_now(),
+                board_url=candidate.candidate_url,
+                http_status=exc.http_status,
+                error=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - validation must classify safely
+            return BoardValidationResult(
+                candidate=candidate,
+                board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+                validated_at=utc_now(),
+                board_url=candidate.candidate_url,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+        status = BoardStatus.ACTIVE if raw_jobs else BoardStatus.EMPTY
+        return BoardValidationResult(
+            candidate=candidate,
+            board_status=status,
+            validated_at=utc_now(),
+            board_url=candidate.candidate_url,
+            http_status=http_status,
+            job_count=len(raw_jobs),
+            company_name=self.extract_company_name(payload),
+            metadata={
+                "validation_endpoint": endpoint,
+                "job_count": len(raw_jobs),
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # Inventory retrieval
+    # ------------------------------------------------------------------
+
+    async def fetch_jobs(
+        self,
+        board: CandidateBoard | CompanyBoard | str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> FetchJobsResult:
+        candidate = self.identify_board(board)
+        if candidate is None:
+            return FetchJobsResult(
+                error=f"Board does not belong to the {self.platform} adapter",
+                error_status=BoardStatus.UNSUPPORTED,
+            )
+
+        if client is not None:
+            return await self._fetch_jobs(candidate, client)
+
+        async with httpx.AsyncClient(
+            follow_redirects=self.follow_redirects,
+            headers={"User-Agent": self.user_agent},
+        ) as owned_client:
+            return await self._fetch_jobs(candidate, owned_client)
+
+    async def _fetch_jobs(
+        self, candidate: CandidateBoard, client: httpx.AsyncClient
+    ) -> FetchJobsResult:
+        endpoint = self.build_jobs_url(candidate)
+        try:
+            payload, http_status = await self._request_json(
+                endpoint, client=client
+            )
+            raw_jobs = self._extract_raw_jobs(payload)
+        except ATSAdapterError as exc:
+            return FetchJobsResult(
+                http_status=exc.http_status,
+                endpoint=endpoint,
+                error=str(exc),
+                error_status=exc.board_status
+                or BoardStatus.TEMPORARILY_UNAVAILABLE,
+            )
+        except Exception as exc:  # noqa: BLE001 - board failure is isolated
+            return FetchJobsResult(
+                endpoint=endpoint,
+                error=f"{type(exc).__name__}: {exc}",
+                error_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
+            )
+
+        jobs: list[NormalizedJob] = []
+        skipped = 0
+        for raw_job in raw_jobs:
+            try:
+                normalized = self.normalize_job(raw_job, board=candidate)
+            except Exception:  # noqa: BLE001 - one bad record is isolated
+                skipped += 1
+                continue
+            jobs.append(normalized)
+
+        company_name = self.extract_company_name(payload)
+        if raw_jobs and not jobs and skipped:
+            return FetchJobsResult(
+                http_status=http_status,
+                endpoint=endpoint,
+                company_name=company_name,
+                error="All job records failed normalization",
+                error_status=BoardStatus.UNSUPPORTED,
+                raw_count=len(raw_jobs),
+                skipped_count=skipped,
+            )
+
+        return FetchJobsResult(
+            jobs=jobs,
+            http_status=http_status,
+            endpoint=endpoint,
+            company_name=company_name,
+            raw_count=len(raw_jobs),
+            skipped_count=skipped,
+        )
+
+    # ------------------------------------------------------------------
+    # Provider-specific normalization
+    # ------------------------------------------------------------------
+
+    @abstractmethod
+    def _extract_raw_jobs(self, payload: Any) -> list[dict[str, Any]]:
+        """Validate the payload shape and return raw job dictionaries."""
+
+    @abstractmethod
+    def normalize_job(
+        self,
+        raw_job: Mapping[str, Any],
+        *,
+        board: CandidateBoard | None = None,
+    ) -> NormalizedJob:
+        """Convert one provider job into a normalized job record."""
+
+    @abstractmethod
+    def extract_application_url(
+        self, raw_job: Mapping[str, Any]
+    ) -> str | None:
+        """Return the provider's application destination, if one is exposed."""
+
+    def extract_company_name(self, payload: Any) -> str | None:
+        """Extract a company name when the provider payload exposes one."""
+
+        return extract_company_name_from_payload(payload)

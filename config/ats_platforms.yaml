@@ -1,0 +1,57 @@
+# Supported ATS platforms for V1.
+# V1 implements Lever, Greenhouse, and Ashby only. Workday is deferred.
+# Endpoints below are public, documented interfaces described in masterplan.md.
+
+version: 1
+
+platforms:
+  lever:
+    enabled: true
+    priority: 1
+    display_name: Lever
+    board_hosts:
+      - jobs.lever.co
+    board_url_template: "https://jobs.lever.co/{board_identifier}"
+    jobs_api_url_template: "https://api.lever.co/v0/postings/{board_identifier}?mode=json"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - applyUrl
+    notes: "Lever exposes hostedUrl and applyUrl separately in public postings data."
+
+  greenhouse:
+    enabled: true
+    priority: 2
+    display_name: Greenhouse
+    board_hosts:
+      - boards.greenhouse.io
+      - job-boards.greenhouse.io
+    board_url_template: "https://boards.greenhouse.io/{board_identifier}"
+    jobs_api_url_template: "https://boards-api.greenhouse.io/v1/boards/{board_identifier}/jobs?content=true"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - absolute_url
+    application_url_type: same_page
+    notes: "Greenhouse absolute_url is the job-posting URL; classify it as a same-page application when the hosted page contains the form."
+
+  ashby:
+    enabled: true
+    priority: 3
+    display_name: Ashby
+    board_hosts:
+      - jobs.ashbyhq.com
+    board_url_template: "https://jobs.ashbyhq.com/{board_identifier}"
+    jobs_api_url_template: "https://api.ashbyhq.com/posting-api/job-board/{board_identifier}"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - applyUrl
+    notes: "Ashby exposes jobUrl and applyUrl separately. Missing optional fields must be handled."
+
+# Deferred / later platforms are intentionally not enabled.
+deferred_platforms:
+  - smartrecruiters
+  - workable
+  - recruitee
+  - workday

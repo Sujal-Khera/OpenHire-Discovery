@@ -1,0 +1,30 @@
+# Live-verified India-hiring and APAC-remote company boards across Lever, Greenhouse, and Ashby.
+# Every candidate is re-validated against its live ATS endpoint during harvest.
+
+# Lever
+https://jobs.lever.co/cred
+https://jobs.lever.co/meesho
+https://jobs.lever.co/paytm
+https://jobs.lever.co/100ms
+https://jobs.lever.co/zeta
+
+# Greenhouse
+https://boards.greenhouse.io/razorpaysoftwareprivatelimited
+https://boards.greenhouse.io/coinbase
+https://boards.greenhouse.io/mongodb
+https://boards.greenhouse.io/cloudflare
+https://boards.greenhouse.io/gitlab
+https://boards.greenhouse.io/databricks
+https://boards.greenhouse.io/stripe
+https://boards.greenhouse.io/rubrik
+
+# Ashby
+https://jobs.ashbyhq.com/supabase
+https://jobs.ashbyhq.com/posthog
+https://jobs.ashbyhq.com/elevenlabs
+https://jobs.ashbyhq.com/composio
+https://jobs.ashbyhq.com/sarvam
+https://jobs.ashbyhq.com/linear
+https://jobs.ashbyhq.com/airbyte
+https://jobs.ashbyhq.com/modal
+
