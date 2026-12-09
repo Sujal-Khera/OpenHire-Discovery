@@ -1,174 +1,96 @@
+<div align="center">
+
 # OpenHire Discovery
 
-A local-first, board-harvesting-first job discovery engine.
+**Local-first, `$0`, board-harvesting-first job discovery engine across 9 ATS platforms and RSS feeds.**
 
-OpenHire Discovery finds companies that are hiring **without requiring a predefined company list**. It harvests candidate company-board identifiers from public historical archives and seed lists, validates them against live Applicant Tracking System (ATS) endpoints, polls their public job inventories, scores vacancies against single- or multi-track profiles, verifies application links over HTTP, and exports a four-sheet Excel workbook.
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-3_Tables-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![ATS](https://img.shields.io/badge/ATS-9_Adapters_%2B_RSS-2E8B57?style=flat-square)
+![Tests](https://img.shields.io/badge/pytest-365_passing-228B22?style=flat-square&logo=pytest&logoColor=white)
+![Cost](https://img.shields.io/badge/Infra_Cost-%240-0F766E?style=flat-square)
 
-The SQLite database (`data/openhire.db`) is the source of truth. Excel is a generated export.
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Measured Results](#measured-results) · [When to Run What](#when-to-run-what) · [Reference](#reference)
 
-`masterplan.md` in this repository is the authoritative specification for scope, architecture, schemas, statuses, endpoints, and behaviour. This README is an operator and engineering guide; where it differs from `masterplan.md`, the specification wins.
-
-## Table of Contents
-
-- [Capabilities & Supported ATS Platforms](#capabilities--supported-ats-platforms)
-- [Requirements & Setup](#requirements--setup)
-- [Multi-Track Profile & Matching Funnel](#multi-track-profile--matching-funnel)
-- [Operational Schedule: When to Run Harvest, Poll, and Search](#operational-schedule-when-to-run-harvest-poll-and-search)
-- [Measured Benchmarks & Sample Output](#measured-benchmarks--sample-output)
-- [Using with OpenCode](#using-with-opencode)
-- [Configuration](#configuration)
-- [CLI Reference](#cli-reference)
-- [Output & Data Model](#output--data-model)
-- [Testing & Project Layout](#testing--project-layout)
-- [Troubleshooting & Provenance](#troubleshooting--provenance)
+</div>
 
 ---
 
-## Capabilities & Supported ATS Platforms
+OpenHire Discovery finds companies that are hiring **without requiring a predefined company list**. It harvests candidate ATS board identifiers from Common Crawl, Wayback CDX, and public GitHub seed lists, validates them live, polls their public job inventories on a 2-tier regional schedule, scores vacancies across a multi-track profile (with optional local Ollama judging), verifies application links over HTTP, and exports a four-sheet Excel workbook.
 
-1. **Harvest & Scale:** Discovers candidate boards from Common Crawl URL indexes, Internet Archive Wayback CDX (with `resumeKey` pagination for subdomain ATS portals), public GitHub JSON/CSV/Markdown seed repositories, and `data/india_focus_seeds.txt`. Stratified `0–9` / `a–z` backlog validation (`harvest --validate-pending-only`) burns down `pending_validation` queues across the full alphabet without re-querying archives.
-2. **Validate & Canonicalize:** Validates every candidate live against public ATS endpoints, distinguishing `active`, `empty`, `invalid`, `unsupported`, `rate_limited`, and `temporarily_unavailable`. Supports EU API host fallback (`boards-api.eu.greenhouse.io` / `api.eu.lever.co`) and SmartRecruiters `company.identifier` case canonicalization.
-3. **2-Tier Regional Polling:** Polls validated boards incrementally, preserving `first_discovered_at` and never immediately closing a job missed on one poll. Tier-1 (`target_region`) boards refresh every `12–24h`; Tier-2 (`other_region`) boards refresh weekly (`168h`); empty boards refresh every `60h`.
-4. **2-Stage Intelligence Funnel:** Evaluates all enabled tracks in [`config/user_profile.yaml`](config/user_profile.yaml) in one shared Stage-1 fast-path, optionally refined by a local Ollama **Stage 2.5 Semantic Judge** cached in SQLite.
-5. **HTTP Application-Link Verification:** Checks direct/same-page application URLs with `httpx` (no Playwright clicking), including custom-domain Greenhouse `?gh_jid=` embeds and SmartRecruiters `?oga=true` posting fallbacks.
-6. **Delta Export:** Generates a 4-sheet `.xlsx` workbook with clickable URLs, compensation extraction (Ashby/Rippling/Keka), freshness columns, and `--only-new` / `--since-days` filtering.
+> [!NOTE]
+> `data/openhire.db` is the single source of truth; Excel workbooks in `output/` are generated exports. [`masterplan.md`](masterplan.md) is the authoritative specification for scope, schemas, statuses, and architecture.
 
-### Supported ATS Adapters
+## Why OpenHire
 
-| Platform | Adapter | Key Extraction & Handling Details |
-|---|---|---|
-| **Greenhouse** | `greenhouse.py` | `boards-api.greenhouse.io` + EU fallback (`boards-api.eu.greenhouse.io`); maps `first_published` / `updated_at`; classifies same-page & `?gh_jid=` embeds |
-| **Lever** | `lever.py` | `api.lever.co` + EU fallback (`api.eu.lever.co`); concatenates `descriptionPlain`, `opening`, `lists[]`, and `additionalPlain`; keeps `hostedUrl` and `applyUrl` |
-| **Ashby** | `ashby.py` | `api.ashbyhq.com/...?includeCompensation=true`; extracts compensation tiers, primary/secondary locations, `jobUrl`, and `applyUrl` |
-| **Workable** | `workable.py` | `apply.workable.com/api/v1/widget/accounts/{slug}?details=true`; parses HTML descriptions, `telecommuting`, `url`, and `application_url` |
-| **SmartRecruiters** | `smartrecruiters.py` | Preserves & canonicalizes case-sensitive `company.identifier`; paginates `limit=100`; lazily fetches `/postings/{id}` for priority regions or boards `<=25` jobs |
-| **Rippling** | `rippling.py` | Paginates `ats.rippling.com/api/v2/board/{slug}/jobs`; lazily fetches detail payloads & `payRangeDetails` for priority regions or small boards |
-| **Recruitee** | `recruitee.py` | `{slug}.recruitee.com/api/offers/`; retains `careers_url` and `careers_apply_url` |
-| **Keka** | `keka.py` | Extracts `company_uuid` from `/careers` embed HTML or falls back to `/careers/api/jobs/default/active`; parses nested/top-level/header locations & `salaryRangeFormat` |
-| **Zoho Recruit** | `zohorecruit.py` | Parses `.zohorecruit.in` / `.com` `input#jobs` JSON; lazily fetches `/jobs/Careers/{id}` (`var jobs = JSON.parse(...)`) when descriptions are empty or truncated (`<300` chars or `...`) |
-| **Startup Jobs RSS** *(opt-in)* | `direct_feeds.py` | Parses `startup.jobs/feeds/jobs?role={slug}` RSS feeds; filters to India/Global-Remote; excluded from default `--ats` unless explicitly requested with `--ats startup_jobs` |
+- **Zero predefined company lists:** Harvests board slugs directly from Common Crawl, Wayback CDX (`resumeKey` pagination), and curated GitHub JSON/CSV/Markdown seeds before validating them live.
+- **India-dense 9-ATS coverage:** Combines India-native portals (`keka`, `zohorecruit`) and `smartrecruiters` (68.3% of India-tagged jobs on 14.5% of active boards) with `greenhouse`, `lever`, `ashby`, `workable`, `rippling`, `recruitee`, and opt-in `startup_jobs` RSS.
+- **2-stage intelligence funnel:** Evaluates all enabled tracks in [`config/user_profile.yaml`](config/user_profile.yaml) in one deterministic pass, then optionally refines shortlisted candidates with a local Ollama semantic judge cached in SQLite.
+- **Verified direct-apply exports:** Verifies posting/application destinations over `httpx` (no Playwright clicking), preserves original URLs alongside redirect destinations, and exports clean 4-sheet `.xlsx` reports.
 
----
+## How It Works
 
-## Requirements & Setup
+```mermaid
+flowchart LR
+    A["Archives & GitHub Seeds"] --> B["Harvest & Live Validate"]
+    B --> C["SQLite (3 Core Tables)"]
+    C <--> D["2-Tier Regional Polling"]
+    C --> E["Multi-Track Match (Deterministic + Ollama)"]
+    E --> F["HTTP Link Check & Excel Export"]
+```
 
-- **Python 3.11+**
-- Internet access for live harvesting, validation, polling, and link checking
-- Optional: local [Ollama](https://ollama.com/) (`ollama serve` + e.g. `ollama pull qwen3.5:2b`) for Stage 2.5 semantic judging
-- Zero paid APIs, PostgreSQL, Redis, Docker, Kubernetes, or Playwright dependencies
+1. **Harvest:** Discover candidate ATS boards from archives and seed files, validate them live, and store provenance in `company_boards`.
+2. **Poll:** Refresh active boards incrementally into `jobs` (`12–24h` for Tier-1 target-region boards, `168h` for Tier-2 other-region boards, `60h` for empty boards).
+3. **Search:** Score jobs against your single- or multi-track profile, optionally evaluate shortlisted matches via local Ollama, verify apply URLs via HTTP, and export `.xlsx`.
 
-From the project root:
+## Quick Start
 
-```bash
+```powershell
+# 1. Create and activate virtual environment, then install editable package
 python -m venv venv
-```
-
-Activate the environment:
-
-```bash
-# Linux / macOS
-source venv/bin/activate
-
-# Windows PowerShell
-venv\Scripts\Activate.ps1
-```
-
-Install in editable mode (`httpx`, `beautifulsoup4`, `pydantic`, `openpyxl`, `pyyaml`, `pytest`, `pytest-asyncio`, `respx`):
-
-```bash
+venv\Scripts\Activate.ps1   # Linux/macOS: source venv/bin/activate
 pip install -e .
-```
 
-Verify the CLI:
-
-```powershell
-venv\Scripts\python.exe -m openhire --help
-```
-
----
-
-## Multi-Track Profile & Matching Funnel
-
-### Multi-Track Profile (`config/user_profile.yaml`)
-
-Instead of passing one set of CLI flags per role, [`config/user_profile.yaml`](config/user_profile.yaml) evaluates multiple career tracks in one in-memory pass and exports a single deduplicated workbook showing each job's highest-scoring `Matched Track`:
-
-- **Target locations:** `India`, `Bengaluru`, `Hyderabad`, `Pune`, `Chennai`, `Gurugram`, `Remote India`, `Remote Global` (plus Indian city aliases such as Bangalore, Gurgaon, Delhi NCR/Noida, Mumbai, Kolkata, etc.).
-- **Core vs. Bonus skills:** `core_skills` provide strong baseline credit when 1–2 core stack skills match, while `bonus_skills` add lift without penalizing valid roles for missing secondary frameworks.
-- **Configured tracks:** `backend_intern`, `junior_backend`, `swe_fresher_generalist`, `data_etl_engineer`, and `ai_ml_python` (all with `open_to_similar_roles: true` while keeping strict location and seniority gates).
-- **Exclusions & Freshness:** `global_exclusions.title_only` (seniority/non-eng words checked in titles only), `global_exclusions.description_phrases` (`US-only`, `must be located in the US`), `max_age_days: 180` (null dates still allowed; mild decay >90 days), and `ignored_urls_file: data/applied_jobs.txt` (silently skipped if absent).
-
-### 2-Stage Intelligence Funnel
-
-1. **Stage 1 & 2 (Deterministic Fast-Path — `src/openhire/matching.py`):**
-   - Evaluates shared location gates and global exclusions once per job before scoring individual tracks.
-   - Enforces strict employment-type gating (Internship-only tracks require intern/co-op/trainee/student signals when `employment_type` is null), spelled-out year detection (`three`–`ten years`), foreign-currency/geo traps (`GBP`/`£`, `EUR`/`€`, `CAD`, `AUD`, non-India US `$` ranges), non-India APAC restriction checks (`Tokyo`/`Japan`/`Singapore`/`Hong Kong`/`Australia`/`NZ`), contextual `Go` programming detection (ignoring English `"go to"` verbs), Roman-numeral stripping in title similarity, and off-track domain exclusions (QA/SDET, SAP/Oracle ERP, Business Analyst, Product Ops, Accounts Receivable, Escalation/Field Engineers).
-2. **Stage 2.5 (Cached Local-LLM Semantic Judge — `src/openhire/llm_judge.py`):**
-   - Shortlists deterministic `strong_match` + `possible_match` plus top `weak_match` (`score >= 0.42`) candidates (default cap `300`) and evaluates them via local Ollama (`POST http://localhost:11434/api/chat`, `temperature: 0`, `think: false`).
-   - Enforces track-aware rules: Internship tracks require intern/0–1 yr fit; Full-time entry-level tracks accept `0–2` years or unspecified experience unless `>=3` years, Senior/Lead/Manager, or Master's/PhD-only requirements appear.
-   - Rescues qualifying `weak_match` roles only when `true_track != "off_track"`, `india_eligible == True`, and `entry_or_intern_friendly == True`.
-   - Caches verdicts inside `jobs.raw_data_json["_openhire_llm_judge"]` keyed by a SHA-256 hash of `(job_content, profile_signature, model, PROMPT_VERSION)` — zero extra SQLite tables, and falls back gracefully to deterministic scores if Ollama is offline.
-
----
-
-## Operational Schedule: When to Run Harvest, Poll, and Search
-
-### Cadence Decision Table
-
-| Command / Action | When to Run (Frequency) | Why / What It Does | Typical Runtime *(measured)* |
-|---|---|---|---|
-| `poll --tier target` | **Daily (every 12–24h)** | Refreshes Tier-1 (`target_region`: India / APAC / Global-Remote) boards to surface fresh openings quickly | ~10–18 min (~1,064 Tier-1 boards at `500`/batch) |
-| `search --profile config/user_profile.yaml --only-new` | **Daily (after polling)** or on-demand after editing profile/applied list | Scores jobs, judges only newly shortlisted uncached jobs via Ollama, verifies links, and exports new `<=7d` matches | ~2.5–6.2 min deterministic; ~25 min uncached full Ollama pass, seconds/minutes on cached daily deltas |
-| `poll` *(all due boards)* | **Weekly (every 7 days)** | Refreshes Tier-2 (`other_region`) boards in case global employers open India/remote roles, plus empty boards (`60h` schedule) | ~65–77 min for full ~4,790-board sweep (`10` batches) |
-| `harvest --ats "keka,zohorecruit,smartrecruiters" --limit 500` | **Weekly / Bi-weekly** | Advances Wayback `resumeKey` cursors and prefix waves to find newly indexed India-dense portals | ~4.2–4.6 min per wave |
-| `harvest --validate-pending-only --limit 2000` | **As needed / Weekly** until backlog is `0` | Validates stored `pending_validation` rows in SQLite stratified across `0–9`/`a–z` without querying Common Crawl/Wayback | ~6.3 min per 2,000-board batch |
-| Full `harvest` across all default ATS | **Monthly** | Refreshes GitHub seed lists and advances archive prefix sweeps without overloading external CDX endpoints | ~15–20 min (`--limit 1000`) |
-
-### Copy-Paste Daily / Weekly / Monthly Playbook (Windows PowerShell)
-
-**Daily — Refresh Tier-1 India/Remote boards + Export new matches:**
-
-```powershell
-# 1. Poll Tier-1 due boards (repeat until boards_polled == 0)
-for ($i = 1; $i -le 5; $i++) {
-  $res = (venv\Scripts\python.exe -m openhire poll --tier target | Out-String) | ConvertFrom-Json
-  if ([int]$res.boards_polled -eq 0) { break }
-}
-
-# 2. Export newly discovered matches (uses local Ollama if running, else deterministic)
-venv\Scripts\python.exe -m openhire search --profile config/user_profile.yaml --only-new
-```
-
-**Weekly — Sweep all due boards (Tier 1 + Tier 2) + India-dense harvest wave:**
-
-```powershell
-# Poll all due boards sequentially until boards_polled == 0
-for ($i = 1; $i -le 15; $i++) {
-  $res = (venv\Scripts\python.exe -m openhire poll | Out-String) | ConvertFrom-Json
-  if ([int]$res.boards_polled -eq 0) { break }
-}
-
-# Run one India-dense discovery wave
+# 2. Harvest & validate boards, poll active inventories, and run multi-track search
 venv\Scripts\python.exe -m openhire harvest --ats "keka,zohorecruit,smartrecruiters" --limit 500
+venv\Scripts\python.exe -m openhire poll --tier target
+venv\Scripts\python.exe -m openhire search --profile config/user_profile.yaml
 ```
 
-**Monthly / Backlog Burn-Down:**
+> [!TIP]
+> You do not have to run CLI commands manually. Open this repo in OpenCode and describe what you want in plain English — the [`job-discovery`](.opencode/skills/job-discovery/SKILL.md) skill runs in **Execution-Only Mode** for routine `harvest`, `poll`, `search`, and status checks, reporting strictly measured outputs without modifying code or config files.
 
-```powershell
-# Validate 2,000 pending boards from SQLite backlog (stratified across 0-9 / a-z)
-venv\Scripts\python.exe -m openhire harvest --validate-pending-only --limit 2000
+## Measured Results
 
-# Full monthly archive + GitHub seed refresh
-venv\Scripts\python.exe -m openhire harvest --limit 1000
-```
+All numbers below come directly from `data/openhire.db`, `search_runs`, and `output/OpenHire_MultiTrack_India__Bengaluru_2026-12-08.xlsx` (`$0` infra/API cost).
 
----
+### Highlights
 
-## Measured Benchmarks & Sample Output
+| Metric | Measured Result |
+|---|---|
+| **Discovered Registry** | **16,838** boards (`4,133` active [`1,064` Tier-1 `target_region`, `3,069` Tier-2 `other_region`], `656` empty, `9,164` `pending_validation`, `2,859` `invalid`, `26` `unsupported`) |
+| **Live Job Inventory** | **156,847** total jobs polled, including **14,749** India-tagged roles (`9.4%`) |
+| **India-Density Insight** | `keka` (`84.0%`), `zohorecruit` (`80.8%`), and `smartrecruiters` (`2,605` India roles) deliver **68.3%** (`10,067 / 14,749`) of India-tagged jobs from **14.5%** (`600 / 4,133`) of active boards |
+| **Search Speed & Links** | **156,847 jobs across 5 tracks** in `2.5–6.2 min` deterministic; **174 / 174** matched apply links checked (`114` `verified`, `59` `same_page_application`, **`1` `inconclusive`**, `0` `unresolved`) |
+| **Stage 2.5 LLM Judge** | `296` shortlisted candidates judged by local `qwen3.5:2b` with **`0` errors** (`25` `weak_match` rescues, `120` false-positive demotions) → `174` exported matches |
 
-All figures below are measured directly from `data/openhire.db`, `search_runs`, and `output/OpenHire_MultiTrack_India__Bengaluru_2026-12-08.xlsx` (100% local execution, `$0` infrastructure/API cost).
+### Sample Multi-Track Matches
 
-### Measured Registry & Pipeline Scale
+Representative verified matches across all 5 tracks (`Junior Backend Engineer: 79`, `AI / ML Python Engineer: 34`, `SWE / Fresher Generalist: 21`, `Backend Developer Intern: 20`, `Data & ETL Engineer: 20`):
+
+| Track | Company | ATS | Role | Location | Age (d) | Score | Link Status |
+|---|---|---|---|---|---:|---:|---|
+| `Backend Developer Intern` | `convin` | `keka` | Backend Intern | Bengaluru, KA, India | 11 | 1.000 | `verified` |
+| `Backend Developer Intern` | `Rubiscape` | `zohorecruit` | Engineering Intern | Pune, India | — | 1.000 | `same_page_application` |
+| `Junior Backend Engineer` | `avengers` | `keka` | Software Engineer | Chennai, TN, India | 46 | 1.000 | `verified` |
+| `Junior Backend Engineer` | `parspec` | `ashby` | Software Engineer - 1 (Backend) | Hybrid - Bangalore, India | 21 | 1.000 | `verified` |
+| `Junior Backend Engineer` | `NielsenIQ` | `smartrecruiters` | Software Engineer | Chennai, TN, India | 0 | 0.988 | `same_page_application` |
+| `SWE / Fresher Generalist` | `bigohtech` | `keka` | Technical Graduate Trainee | Noida, UP, India | 18 | 1.000 | `verified` |
+| `AI / ML Python Engineer` | `intangles` | `keka` | AI/ML Engineer (Agentic Systems) | Pune, MH, India | 20 | 0.982 | `verified` |
+| `Data & ETL Engineer` | `Karya` | `greenhouse` | Data Engineer | Bengaluru, Karnataka, India | 63 | 1.000 | `same_page_application` |
+
+<details>
+<summary><strong>Full Per-ATS Breakdown</strong></summary>
 
 | ATS Platform | Active Boards | Empty Boards | Pending Validation | Total Jobs Polled | India-Tagged Jobs | India Density |
 |---|---:|---:|---:|---:|---:|---:|
@@ -182,186 +104,117 @@ All figures below are measured directly from `data/openhire.db`, `search_runs`, 
 | `rippling` | 55 | 12 | 0 | 810 | 14 | 1.7% |
 | **Total** | **4,133** | **656** | **9,164** | **156,847** | **14,749** | **9.4%** |
 
-*(Registry also tracks `2,859` `invalid` and `26` `unsupported` boards across `16,838` total discovered boards; active boards split into `1,064` Tier-1 `target_region` and `3,069` Tier-2 `other_region`.)*
+</details>
 
-**Key empirical finding:** India-native `keka` and `zohorecruit` plus India-dense `smartrecruiters` boards account for **10,067 of 14,749 (68.3%)** India-tagged vacancies despite representing only **600 of 4,133 (14.5%)** active boards.
+## When to Run What
 
-### Engineering Milestones
+> Harvest occasionally → poll regularly → search whenever you want a fresh Excel sheet.
 
-| Area | Measured Outcome |
-|---|---|
-| **Infrastructure Cost** | **$0** (local Python 3.13 + SQLite + openpyxl + optional local Ollama `qwen3.5:2b`) |
-| **Database Schema** | Strictly **3 core tables** (`company_boards`, `jobs`, `search_runs`); cached LLM verdicts & unobserved counters live inside `jobs.raw_data_json` |
-| **Multi-Track Search Speed** | Shared Stage-1 location/exclusion pre-pass + compiled regexes + diff-only DB writes evaluate **156,847 jobs across 5 tracks** in `~2.5–6.2 min` (deterministic) |
-| **Link Verification Coverage** | **174 / 174** matched jobs verified over HTTP (`114` `verified`, `59` `same_page_application`, **`1` `inconclusive`**, `0` `unresolved`) |
-| **LLM Judge Calibration** | `296` shortlisted candidates evaluated by `qwen3.5:2b` with **`0` errors** (`25` `weak_match` rescues, `120` false-positive demotions) -> `174` final matches |
-| **Automated Test Suite** | **`365` passing pytest tests** (`0` failed, `0` skipped) with `respx` HTTP fixtures |
+| Cadence | Command | Purpose | Measured Runtime |
+|---|---|---|---|
+| **Daily** | `poll --tier target` + `search --profile config/user_profile.yaml --only-new` | Refresh Tier-1 (`target_region`) boards and export newly discovered (`<=7d`) matches (cached Ollama verdicts make repeat runs fast) | `~10–18 min` poll + `~2.5–6.2 min` deterministic search (`~25 min` uncached full Ollama pass) |
+| **Weekly** | `poll` + `harvest --ats "keka,zohorecruit,smartrecruiters" --limit 500` | Sweep Tier-2 (`other_region`) + empty boards and advance Wayback `resumeKey` / prefix discovery for India-dense ATS | `~65–77 min` full poll (`10` batches) + `~4.4 min` India harvest |
+| **Backlog** | `harvest --validate-pending-only --limit 2000` | Burn down `pending_validation` rows in SQLite stratified across `0–9` / `a–z` without querying Common Crawl or Wayback | `~6.3 min` per `2,000` boards |
+| **Monthly** | `harvest --limit 1000` | Refresh GitHub seed lists and advance archive prefix buckets across all default ATS | `~15–20 min` |
 
-### Sample Multi-Track Output (`OpenHire_MultiTrack_India__Bengaluru_2026-12-08.xlsx`)
-
-Representative verified matches across all 5 tracks (`174` total: `Junior Backend Engineer: 79`, `AI / ML Python Engineer: 34`, `SWE / Fresher Generalist: 21`, `Backend Developer Intern: 20`, `Data & ETL Engineer: 20`):
-
-| Track | Company | ATS | Role | Location | Age (d) | Score | Link Status |
-|---|---|---|---|---|---:|---:|---|
-| `Backend Developer Intern` | `convin` | `keka` | Backend Intern | Bengaluru, KA, India | 11 | 1.000 | `verified` |
-| `Backend Developer Intern` | `Rubiscape` | `zohorecruit` | Engineering Intern | Pune, India | — | 1.000 | `same_page_application` |
-| `Junior Backend Engineer` | `avengers` | `keka` | Software Engineer | Chennai, TN, India | 46 | 1.000 | `verified` |
-| `Junior Backend Engineer` | `parspec` | `ashby` | Software Engineer - 1 (Backend) | Hybrid - Bangalore, India | 21 | 1.000 | `verified` |
-| `Junior Backend Engineer` | `NielsenIQ` | `smartrecruiters` | Software Engineer | Chennai, TN, India | 0 | 0.988 | `same_page_application` |
-| `SWE / Fresher Generalist` | `bigohtech` | `keka` | Technical Graduate Trainee | Noida, UP, India | 18 | 1.000 | `verified` |
-| `AI / ML Python Engineer` | `intangles` | `keka` | AI/ML Engineer (Agentic Systems) | Pune, MH, India | 20 | 0.982 | `verified` |
-| `Data & ETL Engineer` | `Karya` | `greenhouse` | Data Engineer | Bengaluru, Karnataka, India | 63 | 1.000 | `same_page_application` |
-
-### Explicit Scope & Known Trade-offs
-
-- **Workday (deferred):** Lacks a single uniform keyless public JSON inventory endpoint across tenants; intentionally kept out of scope.
-- **Darwinbox (skipped after live probe):** Live probes against Indian portals returned HTTP 403 / Cloudflare Turnstile anti-bot gates; skipped to honour API-first, CAPTCHA-respecting rules.
-- **Unlicensed public trackers (skipped):** External repositories without an explicit permissive open-source license (such as `All rights reserved` trackers) are excluded after license inspection.
-- **No Playwright / browser automation:** Application URLs are verified via `httpx`; bot-protected custom frontends that block non-browser requests are reported honestly as `inconclusive` unless carrying verified Greenhouse `gh_jid` or SmartRecruiters posting fallbacks.
-
----
-
-## Using with OpenCode
-
-You do **not** need to run `python -m openhire ...` commands by hand. After [Setup](#requirements--setup), open this repository in OpenCode and describe what you want in plain English. The [`job-discovery`](.opencode/skills/job-discovery/SKILL.md) skill maps your request to the CLI, runs it, reports only measured output, and returns the `.xlsx` path.
-
-During routine operational requests (`harvest`, `poll`, `search`, registry status checks, Excel inspection, or run troubleshooting), OpenCode operates in **Execution-Only Mode**: it executes commands and reports real outputs without editing any repository code, tests, or configuration files.
-
-### Simple Mental Model
-
-| Operation | What it does | Role/location aware? |
-|---|---|---|
-| `harvest` | Finds and validates new company job boards | No — discovers employers broadly |
-| `poll` | Downloads current jobs from known boards | No — refreshes due boards |
-| `search` | Scores jobs against a profile or `--profile` YAML, verifies links, exports Excel | Yes — personalizes results |
-
-> **Harvest occasionally → poll regularly → search whenever you want a fresh Excel file.**
-
-### Quick OpenCode Prompts
-
-- **Multi-track profile search:** `"Run search using config/user_profile.yaml and report the top matches and workbook path."`
-- **Single-track / new-only search:** `"Run search using config/user_profile.yaml with --track backend_intern --only-new."`
-- **Ad-hoc search:** `"Search for Backend Developer Intern roles in Bengaluru. Required skills: Python, FastAPI, SQL, REST APIs. Exclude senior, lead, manager."`
-- **Daily refresh:** `"Poll Tier-1 target boards that are due, then run search with config/user_profile.yaml."`
-- **Registry check:** `"Check the SQLite registry board counts by status without modifying any files."`
-
----
-
-## Configuration
-
-- Runtime settings: [`config/settings.yaml`](config/settings.yaml)
-- ATS endpoint templates: [`config/ats_platforms.yaml`](config/ats_platforms.yaml)
-- Multi-track search profile: [`config/user_profile.yaml`](config/user_profile.yaml)
-
-Key sections in `config/settings.yaml`:
-
-| Section | Purpose |
-|---|---|
-| `database.path` | SQLite file, default `data/openhire.db` |
-| `http` | Timeouts, connection limits, retries, backoff, jitter, user agent |
-| `discovery.sources` | Enable/disable `common_crawl`, `wayback`, `github`, `search_engine` |
-| `discovery.common_crawl` / `wayback` | Index URLs, prefix rotation (`a`–`z`), `skip_platforms`, `resumeKey` support, limits |
-| `discovery.github` | Local seed files (`data/india_focus_seeds.txt`) and raw GitHub JSON/CSV/Markdown sources |
-| `validation` | Board-validation concurrency, retries, and timeouts |
-| `polling` | `active_interval_hours: 12`, `non_priority_interval_hours: 168`, `empty_interval_hours: 60`, `priority_regions`, `max_boards_per_run: 500` |
-| `matching` | Score thresholds (`0.75` strong, `0.60` possible, `0.30` weak) and `minimum_export_category` |
-| `llm_judge` | `enabled`, `provider: ollama`, `model: qwen3.5:2b`, `endpoint`, `max_candidates: 300`, `rescue_min_score: 0.42`, `think: false` |
-| `application_links` | HTTP verification timeout, retries, redirects |
-| `export` | Output directory (`output`) and filename pattern |
-
-Database & config path precedence: `--db` > `database.path` in settings > `data/openhire.db`; `--config` > `OPENHIRE_CONFIG_DIR/settings.yaml` > `config/settings.yaml`.
-
----
-
-## CLI Reference
-
-Global options (before or after subcommand): `--db <path>`, `--config <path>`.
-
-### `harvest`
-
-```bash
-python -m openhire harvest
-python -m openhire harvest --ats "keka,zohorecruit,smartrecruiters" --limit 500
-python -m openhire harvest --validate-pending-only --limit 2000
-```
-
-| Option | Meaning |
-|---|---|
-| `--ats` | Comma-separated subset of `lever,greenhouse,ashby,workable,smartrecruiters,rippling,recruitee,zohorecruit,keka` (opt-in: `startup_jobs`) |
-| `--limit` | Maximum number of candidates to validate |
-| `--validate-pending-only` | Skip upstream discovery and validate existing `pending_validation` rows in SQLite (stratified `0–9`/`a–z`) |
-
-### `poll`
-
-```bash
-python -m openhire poll
-python -m openhire poll --tier target --limit 250
-python -m openhire poll --ats "lever,ashby" --limit 100
-python -m openhire poll --force
-```
-
-| Option | Meaning |
-|---|---|
-| `--ats` | Comma-separated subset of default platforms or opt-in `startup_jobs` |
-| `--limit` | Maximum number of boards to poll |
-| `--force` | Poll all pollable boards, ignoring `next_poll_at` |
-| `--tier` | `target` (priority-region & unclassified boards) or `all` (default: `all`) |
-
-### `search`
-
-```bash
-python -m openhire search --profile config/user_profile.yaml
-python -m openhire search --profile config/user_profile.yaml --track backend_intern --only-new
-python -m openhire search --role "Backend Developer Intern" --location "India" --skills "Python,FastAPI,SQL,REST APIs"
-```
-
-| Option | Meaning |
-|---|---|
-| `--profile` | Path to a multi-track YAML user profile (`config/user_profile.yaml`) |
-| `--track` | Track key or name within `--profile` to evaluate exclusively |
-| `--role` | Target role title (required unless `--profile` is set) |
-| `--location` | Target location (required unless `--profile` is set) |
-| `--skills` | Comma-separated required skills (required unless `--profile` is set) |
-| `--alt-titles` | Comma-separated alternative titles |
-| `--employment-type` | Comma-separated desired employment types (`Internship`, `Full-time`) |
-| `--exclude` | Comma-separated excluded keywords |
-| `--ats` | Comma-separated subset of supported ATS platforms |
-| `--verify-links` / `--no-verify-links` | HTTP link verification (default: enabled) |
-| `--include-pending-boards` | Include `pending_validation` boards in `Companies Discovered` (omitted by default) |
-| `--llm-judge` / `--no-llm-judge` | Enable/disable Stage 2.5 local Ollama semantic judge (falls back gracefully if Ollama is offline) |
-| `--llm-model` | Override Ollama model for Stage 2.5 (default: `qwen3.5:2b`) |
-| `--only-new` | Export only newly discovered relevant jobs (`<=7` days unless `--since-days` is set) |
-| `--since-days` | Restrict exported relevant jobs to those discovered within `N` days |
-| `--output` | Workbook file or directory |
-
----
-
-## Output & Data Model
-
-Every command prints a JSON summary containing strictly measured counts (`duration_seconds`, `status`, `run_id`, `boards_polled`, `jobs_considered`, `relevant_jobs`, `matched_by_track`, `llm_judge`, `application_link_status_counts`, `output_path`, `errors`).
-
-The generated `.xlsx` workbook contains four worksheets:
-
-| Sheet | Contents |
-|---|---|
-| `Relevant Jobs` | 25 columns including `Company Name`, `ATS Platform`, `Job Title`, `Job Location`, `Job Summary`, `Required Skills`, clickable `Job Posting URL` & `Application URL`, `Application Link Status`, `Match Score`, `Match Category`, `Match Reason`, `Matched Track`, `Posted Age (Days)`, `Is New (<=7d)`, `Compensation`, and `LLM Verdict` |
-| `Companies Discovered` | Validated boards in the persistent registry (excludes `pending_validation` unless `--include-pending-boards`) |
-| `Search Log` | Harvest, poll, and search execution history from `search_runs` |
-| `Extraction Issues` | Failed boards, non-lazy missing descriptions, and failed or missing application links |
-
-SQLite (`data/openhire.db`) maintains **exactly three core tables** (`company_boards`, `jobs`, `search_runs`), storing locations and skills as JSON arrays and keeping polling/LLM cache state inside `jobs.raw_data_json`.
-
----
-
-## Testing & Project Layout
-
-Run the full automated test suite:
+<details>
+<summary><strong>Copy-Paste PowerShell Playbook</strong></summary>
 
 ```powershell
-venv\Scripts\pytest.exe -q
+# Daily: Tier-1 refresh + new-only export
+for ($i = 1; $i -le 5; $i++) {
+  $res = (venv\Scripts\python.exe -m openhire poll --tier target | Out-String) | ConvertFrom-Json
+  if ([int]$res.boards_polled -eq 0) { break }
+}
+venv\Scripts\python.exe -m openhire search --profile config/user_profile.yaml --only-new
+
+# Weekly: Full due poll sweep + India-dense harvest wave
+for ($i = 1; $i -le 15; $i++) {
+  $res = (venv\Scripts\python.exe -m openhire poll | Out-String) | ConvertFrom-Json
+  if ([int]$res.boards_polled -eq 0) { break }
+}
+venv\Scripts\python.exe -m openhire harvest --ats "keka,zohorecruit,smartrecruiters" --limit 500
+
+# Backlog / Monthly
+venv\Scripts\python.exe -m openhire harvest --validate-pending-only --limit 2000
+venv\Scripts\python.exe -m openhire harvest --limit 1000
 ```
 
-### Project Layout
+</details>
+
+## Reference
+
+<details>
+<summary><strong>Supported ATS Platforms & Scope Trade-offs</strong></summary>
+
+| Platform | Adapter | Key Extraction & Handling Details |
+|---|---|---|
+| **Greenhouse** | `greenhouse.py` | `boards-api.greenhouse.io` + EU fallback (`boards-api.eu.greenhouse.io`); maps `first_published` / `updated_at`; handles same-page & `?gh_jid=` embeds |
+| **Lever** | `lever.py` | `api.lever.co` + EU fallback (`api.eu.lever.co`); concatenates `descriptionPlain`, `opening`, `lists[]`, and `additionalPlain`; keeps `hostedUrl` and `applyUrl` |
+| **Ashby** | `ashby.py` | `api.ashbyhq.com/...?includeCompensation=true`; extracts compensation tiers, primary/secondary locations, `jobUrl`, and `applyUrl` |
+| **Workable** | `workable.py` | `apply.workable.com/api/v1/widget/accounts/{slug}?details=true`; parses HTML descriptions, `telecommuting`, `url`, and `application_url` |
+| **SmartRecruiters** | `smartrecruiters.py` | Preserves & canonicalizes case-sensitive `company.identifier`; paginates `limit=100`; lazily fetches `/postings/{id}` for priority regions or boards `<=25` jobs; `?oga=true` posting fallback |
+| **Rippling** | `rippling.py` | Paginates `ats.rippling.com/api/v2/board/{slug}/jobs`; lazily fetches detail payloads & `payRangeDetails` for priority regions or small boards |
+| **Recruitee** | `recruitee.py` | `{slug}.recruitee.com/api/offers/`; retains `careers_url` and `careers_apply_url` |
+| **Keka** | `keka.py` | Extracts `company_uuid` from `/careers` HTML or falls back to `/careers/api/jobs/default/active`; parses nested, top-level, & header locations + `salaryRangeFormat` |
+| **Zoho Recruit** | `zohorecruit.py` | Parses `.zohorecruit.in` / `.com` `input#jobs` JSON; lazily fetches `/jobs/Careers/{id}` (`var jobs = JSON.parse(...)`) when descriptions are empty or truncated (`<300` chars or `...`) |
+| **Startup Jobs RSS** *(opt-in)* | `direct_feeds.py` | Parses `startup.jobs/feeds/jobs?role={slug}` RSS feeds; filters to India/Global-Remote; excluded from default `--ats` unless explicitly requested via `--ats startup_jobs` |
+
+**Intentional exclusions:**
+- **Workday:** Deferred; lacks a uniform keyless public JSON inventory endpoint across tenants.
+- **Darwinbox:** Skipped after live HTTP probes returned 403 / Cloudflare Turnstile anti-bot gates.
+- **Unlicensed trackers:** Public repositories without permissive open-source licenses (such as `All rights reserved`) are excluded during license checks.
+- **No Playwright:** Application URLs are verified strictly via `httpx`; bot-protected custom frontends are reported honestly as `inconclusive` unless carrying verified Greenhouse `?gh_jid=` or SmartRecruiters posting fallbacks.
+
+</details>
+
+<details>
+<summary><strong>CLI Reference</strong></summary>
+
+Global flags (before or after subcommand): `--db <path>`, `--config <path>` (precedence: `--db` > `database.path` > `data/openhire.db`; `--config` > `OPENHIRE_CONFIG_DIR/settings.yaml` > `config/settings.yaml`).
+
+```bash
+# Harvest & Validate
+python -m openhire harvest [--ats <csv>] [--limit N] [--validate-pending-only]
+
+# Poll Due Boards
+python -m openhire poll [--ats <csv>] [--limit N] [--force] [--tier target|all]
+
+# Search & Export (Multi-Track YAML or Ad-Hoc Flags)
+python -m openhire search --profile config/user_profile.yaml [--track <name>] [--only-new] [--since-days N] [--llm-judge | --no-llm-judge] [--llm-model <name>] [--verify-links | --no-verify-links] [--include-pending-boards] [--output <path>]
+python -m openhire search --role "Backend Developer Intern" --location "India" --skills "Python,FastAPI,SQL,REST APIs" [--alt-titles <csv>] [--employment-type <csv>] [--exclude <csv>] [--ats <csv>]
+```
+
+Default `--ats` covers `lever,greenhouse,ashby,workable,smartrecruiters,rippling,recruitee,zohorecruit,keka` (`startup_jobs` is opt-in).
+
+</details>
+
+<details>
+<summary><strong>Configuration, Multi-Track Profile & Stage 2.5 LLM Judge</strong></summary>
+
+- **Runtime settings ([`config/settings.yaml`](config/settings.yaml)):** HTTP timeouts/retries/backoff, archive sources (`common_crawl`, `wayback` `resumeKey` cursors, `github` JSON/CSV/Markdown seeds + [`data/india_focus_seeds.txt`](data/india_focus_seeds.txt)), 2-tier `polling` intervals & `priority_regions`, `matching` thresholds (`0.75` strong, `0.60` possible, `0.30` weak), and `llm_judge` settings.
+- **ATS templates ([`config/ats_platforms.yaml`](config/ats_platforms.yaml)):** Endpoint templates and capability metadata for all registered adapters.
+- **Multi-track profile ([`config/user_profile.yaml`](config/user_profile.yaml)):**
+  - Evaluates `backend_intern`, `junior_backend`, `swe_fresher_generalist`, `data_etl_engineer`, and `ai_ml_python` in one pass, keeping each job's highest-scoring `Matched Track`.
+  - Uses `core_skills` vs. `bonus_skills`, `open_to_similar_roles`, `global_exclusions` (`title_only` vs. `description_phrases`), `max_age_days: 180`, and `ignored_urls_file: data/applied_jobs.txt`.
+  - Deterministic guards handle Go-language context matching, Roman-numeral stripping in title similarity, non-India APAC restrictions, foreign-currency traps (`GBP`/`EUR`/`CAD`/`AUD`/US `$`), spelled-out years, and off-track domain exclusions.
+- **Stage 2.5 Local Ollama Judge (`src/openhire/llm_judge.py`):**
+  - Shortlists `strong_match` + `possible_match` + top `weak_match >= 0.42` (`max_candidates: 300`) and queries local Ollama (`POST http://localhost:11434/api/chat`, `temperature: 0`, `think: false`, default `qwen3.5:2b`).
+  - Rescues `weak_match` only when `true_track != "off_track"`, `india_eligible == True`, and `entry_or_intern_friendly == True`.
+  - Caches verdicts in `jobs.raw_data_json["_openhire_llm_judge"]` keyed by SHA-256 `(job_content, profile_signature, model, PROMPT_VERSION)`; falls back gracefully to deterministic scoring if Ollama is offline.
+
+</details>
+
+<details>
+<summary><strong>Data Model, Excel Workbook & Project Layout</strong></summary>
+
+- **SQLite (`data/openhire.db`):** Strictly **3 core tables** (`company_boards`, `jobs`, `search_runs`). Locations and skills are stored as JSON arrays; unobserved counters and cached LLM verdicts live in `jobs.raw_data_json`.
+- **Excel Workbook (`output/OpenHire_{role}_{location}_{date}.xlsx`):**
+  1. `Relevant Jobs` — 25 columns including `Job Summary`, `Required Skills`, clickable `Job Posting URL` & `Application URL`, `Application Link Status`, `Matched Track`, `Posted Age (Days)`, `Is New (<=7d)`, `Compensation`, and `LLM Verdict`.
+  2. `Companies Discovered` — Validated registry boards (excludes `pending_validation` unless `--include-pending-boards`).
+  3. `Search Log` — Execution history from `search_runs`.
+  4. `Extraction Issues` — Failed boards, non-lazy missing descriptions, and failed/missing application links.
+- **Testing:** Run `venv\Scripts\pytest.exe -q` (`365` unit, integration, and `respx`-mocked E2E tests).
 
 ```text
 .
@@ -376,7 +229,7 @@ venv\Scripts\pytest.exe -q
 │   ├── settings.yaml
 │   └── user_profile.yaml
 ├── src/openhire/
-│   ├── ats/                 # Lever, Greenhouse, Ashby, Workable, SmartRecruiters, Rippling, Recruitee, Keka, Zoho Recruit, Startup Jobs RSS
+│   ├── ats/                 # 9 ATS adapters + Startup Jobs RSS feed
 │   ├── application_links.py
 │   ├── board_validator.py
 │   ├── cli.py
@@ -390,18 +243,20 @@ venv\Scripts\pytest.exe -q
 │   ├── models.py
 │   ├── orchestrator.py
 │   └── polling.py
-├── tests/                   # 365 unit, integration, and mocked E2E tests
+├── tests/                   # 365 pytest tests
 ├── data/                    # SQLite registry, india_focus_seeds.txt, optional applied_jobs.txt
 ├── output/                  # Generated Excel workbooks
 └── logs/
 ```
 
----
+</details>
 
-## Troubleshooting & Provenance
+<details>
+<summary><strong>Troubleshooting</strong></summary>
 
 - **`No module named openhire`:** Run `pip install -e .` or invoke `venv\Scripts\python.exe -m openhire`.
-- **Ollama unavailable during `search`:** `search` automatically falls back to deterministic scoring (`llm_judge.available: false`). Start Ollama with `ollama serve` and ensure `qwen3.5:2b` is pulled if you want Stage 2.5 judging.
-- **Too many `pending_validation` boards:** Run `harvest --validate-pending-only --limit 2000` in batches to validate stored candidates across `0–9` / `a–z` without hitting Common Crawl or Wayback.
-- **Unresolved or inconclusive links:** Recorded honestly in `Extraction Issues` and `Application Link Status`; original application URLs are never overwritten by redirect targets.
-- **Rate limits & provenance:** Respect upstream API/archive limits (lower concurrency or increase backoff in `config/settings.yaml`) and retain license/source provenance on all GitHub seed datasets.
+- **Ollama offline during `search`:** `search` falls back cleanly to deterministic scores (`llm_judge.available: false`). Start `ollama serve` and pull `qwen3.5:2b` to enable Stage 2.5 judging.
+- **Large `pending_validation` backlog:** Run `harvest --validate-pending-only --limit 2000` to validate stored boards across `0–9` / `a–z` without querying Common Crawl or Wayback.
+- **Rate limits & inconclusive links:** Lower concurrency or increase backoff in `config/settings.yaml`; unresolved/inconclusive links are preserved honestly in `Extraction Issues` without overwriting original apply URLs.
+
+</details>
