@@ -192,6 +192,83 @@ def test_url_classification(
     assert info.job_identifier == job_identifier
 
 
+@respx.mock
+async def test_wayback_persists_resumekey_and_github_parses_csv_and_markdown(tmp_path: Path) -> None:
+    from openhire.harvesting import _extract_seed_urls
+
+    requested_resume_keys: list[str | None] = []
+
+    def wb_handler(request: httpx.Request) -> httpx.Response:
+        rk = request.url.params.get("resumeKey")
+        requested_resume_keys.append(rk)
+        if rk is None:
+            return httpx.Response(
+                200,
+                json=[
+                    ["timestamp", "original", "statuscode"],
+                    ["20260101000000", "https://vyaparapp.keka.com/careers", "200"],
+                    ["RESUME_PAGE_2"],
+                ],
+            )
+        return httpx.Response(
+            200,
+            json=[
+                ["timestamp", "original", "statuscode"],
+                ["20260201000000", "https://wishlink.keka.com/careers", "200"],
+            ],
+        )
+
+    respx.get(WAYBACK_CDX).mock(side_effect=wb_handler)
+
+    res1 = await harvest_wayback(
+        platforms=("keka",),
+        cdx_url=WAYBACK_CDX,
+        max_pages=1,
+        max_records_per_pattern=10,
+        page_size=10,
+        request_delay_seconds=0.0,
+        max_retries=0,
+    )
+    assert res1.next_resume_keys.get("*.keka.com/careers*") == "RESUME_PAGE_2"
+
+    res2 = await harvest_wayback(
+        platforms=("keka",),
+        cdx_url=WAYBACK_CDX,
+        max_pages=1,
+        max_records_per_pattern=10,
+        page_size=10,
+        initial_resume_keys=res1.next_resume_keys,
+        request_delay_seconds=0.0,
+        max_retries=0,
+    )
+    assert requested_resume_keys == [None, "RESUME_PAGE_2"]
+    assert {c.board_identifier for c in res2.candidates} == {"wishlink"}
+    assert "*.keka.com/careers*" not in res2.next_resume_keys
+
+    earlybird_csv = "\n".join(
+        [
+            "# comment header",
+            "source,token,domain,company",
+            "keka,20microns,20microns.com,20 Microns",
+            "zoho,addwebsolution.zohorecruit.in,,AddWeb",
+            "workday,adobe.wd5.external,adobe.com,Adobe",
+        ]
+    )
+    csv_urls = _extract_seed_urls(earlybird_csv, None, source_location="seed-boards.csv")
+    assert ("https://20microns.keka.com/careers", False) in csv_urls
+    assert ("https://addwebsolution.zohorecruit.in/jobs/Careers", False) in csv_urls
+
+    md_text = "| [Sarvam](https://jobs.ashbyhq.com/sarvam) | `https://startup.jobs/feeds/jobs?role=engineering` |"
+    md_urls = _extract_seed_urls(md_text, None, source_location="README.md")
+    assert ("https://jobs.ashbyhq.com/sarvam", False) in md_urls
+    assert ("https://startup.jobs/feeds/jobs?role=engineering", False) in md_urls
+
+    info = classify_candidate_url("https://startup.jobs/feeds/jobs?role=engineering")
+    assert info.classification is CandidateClassification.COMPANY_BOARD
+    assert info.ats_platform == "startup_jobs"
+    assert info.board_identifier == "engineering"
+
+
 def test_board_urls_are_canonicalized_without_query_parameters() -> None:
     info = classify_candidate_url(
         "https://jobs.lever.co/acme?utm_source=newsletter&team=eng"
@@ -1047,3 +1124,270 @@ async def test_common_crawl_lever_only_makes_zero_requests_with_default_config()
     assert collinfo_route.call_count == 0
     assert report.errors == {}
     assert report.candidate_count == 0
+
+
+def test_deduplicate_candidates_merges_case_variants() -> None:
+    upper = make_candidate("ElevenLabs", platform="ashby", source="github")
+    lower = make_candidate("elevenlabs", platform="ashby", source="common_crawl")
+
+    deduped = deduplicate_candidates([upper, lower])
+    assert len(deduped) == 1
+    assert deduped[0].board_identifier == "elevenlabs"
+
+
+@pytest.mark.parametrize(
+    "url, classification, platform, identifier, job_identifier",
+    [
+        (
+            "https://apply.workable.com/huggingface/",
+            CandidateClassification.COMPANY_BOARD,
+            "workable",
+            "huggingface",
+            None,
+        ),
+        (
+            "https://apply.workable.com/1000heads/j/060E78B054",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "workable",
+            "1000heads",
+            "060E78B054",
+        ),
+        (
+            "https://apply.workable.com/j/81B46579FE",
+            CandidateClassification.UNSUPPORTED,
+            "workable",
+            None,
+            None,
+        ),
+        (
+            "https://jobs.smartrecruiters.com/BoschGroup",
+            CandidateClassification.COMPANY_BOARD,
+            "smartrecruiters",
+            "BoschGroup",
+            None,
+        ),
+        (
+            "https://jobs.smartrecruiters.com/BayWaAG/743999922058228-head-of-planning",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "smartrecruiters",
+            "BayWaAG",
+            "743999922058228-head-of-planning",
+        ),
+        (
+            "https://ats.rippling.com/raptor-maps-inc/jobs",
+            CandidateClassification.COMPANY_BOARD,
+            "rippling",
+            "raptor-maps-inc",
+            None,
+        ),
+        (
+            "https://ats.rippling.com/rippling/jobs/84d388b6-7656-434c-8862-0312eb6b97ac",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "rippling",
+            "rippling",
+            "84d388b6-7656-434c-8862-0312eb6b97ac",
+        ),
+        (
+            "https://bunq.recruitee.com/",
+            CandidateClassification.COMPANY_BOARD,
+            "recruitee",
+            "bunq",
+            None,
+        ),
+        (
+            "https://channelengine.recruitee.com/o/backend-engineer",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "recruitee",
+            "channelengine",
+            "backend-engineer",
+        ),
+        (
+            "https://www.recruitee.com/",
+            CandidateClassification.UNSUPPORTED,
+            "recruitee",
+            None,
+            None,
+        ),
+    ],
+)
+def test_phase3_ats_url_classification(
+    url: str,
+    classification: CandidateClassification,
+    platform: str | None,
+    identifier: str | None,
+    job_identifier: str | None,
+) -> None:
+    info = classify_candidate_url(url)
+
+    assert info.classification is classification
+    assert info.ats_platform == platform
+    assert info.board_identifier == identifier
+    assert info.job_identifier == job_identifier
+
+
+@respx.mock
+async def test_wayback_persists_resumekey_and_github_parses_csv_and_markdown(tmp_path: Path) -> None:
+    from openhire.harvesting import _extract_seed_urls
+
+    requested_resume_keys: list[str | None] = []
+
+    def wb_handler(request: httpx.Request) -> httpx.Response:
+        rk = request.url.params.get("resumeKey")
+        requested_resume_keys.append(rk)
+        if rk is None:
+            return httpx.Response(
+                200,
+                json=[
+                    ["timestamp", "original", "statuscode"],
+                    ["20260101000000", "https://vyaparapp.keka.com/careers", "200"],
+                    ["RESUME_PAGE_2"],
+                ],
+            )
+        return httpx.Response(
+            200,
+            json=[
+                ["timestamp", "original", "statuscode"],
+                ["20260201000000", "https://wishlink.keka.com/careers", "200"],
+            ],
+        )
+
+    respx.get(WAYBACK_CDX).mock(side_effect=wb_handler)
+
+    res1 = await harvest_wayback(
+        platforms=("keka",),
+        cdx_url=WAYBACK_CDX,
+        max_pages=1,
+        max_records_per_pattern=10,
+        page_size=10,
+        request_delay_seconds=0.0,
+        max_retries=0,
+    )
+    assert res1.next_resume_keys.get("*.keka.com/careers*") == "RESUME_PAGE_2"
+
+    res2 = await harvest_wayback(
+        platforms=("keka",),
+        cdx_url=WAYBACK_CDX,
+        max_pages=1,
+        max_records_per_pattern=10,
+        page_size=10,
+        initial_resume_keys=res1.next_resume_keys,
+        request_delay_seconds=0.0,
+        max_retries=0,
+    )
+    assert requested_resume_keys == [None, "RESUME_PAGE_2"]
+    assert {c.board_identifier for c in res2.candidates} == {"wishlink"}
+    assert "*.keka.com/careers*" not in res2.next_resume_keys
+
+    earlybird_csv = "\n".join(
+        [
+            "# comment header",
+            "source,token,domain,company",
+            "keka,20microns,20microns.com,20 Microns",
+            "zoho,addwebsolution.zohorecruit.in,,AddWeb",
+            "workday,adobe.wd5.external,adobe.com,Adobe",
+        ]
+    )
+    csv_urls = _extract_seed_urls(earlybird_csv, None, source_location="seed-boards.csv")
+    assert ("https://20microns.keka.com/careers", False) in csv_urls
+    assert ("https://addwebsolution.zohorecruit.in/jobs/Careers", False) in csv_urls
+
+    md_text = "| [Sarvam](https://jobs.ashbyhq.com/sarvam) | `https://startup.jobs/feeds/jobs?role=engineering` |"
+    md_urls = _extract_seed_urls(md_text, None, source_location="README.md")
+    assert ("https://jobs.ashbyhq.com/sarvam", False) in md_urls
+    assert ("https://startup.jobs/feeds/jobs?role=engineering", False) in md_urls
+
+    info = classify_candidate_url("https://startup.jobs/feeds/jobs?role=engineering")
+    assert info.classification is CandidateClassification.COMPANY_BOARD
+    assert info.ats_platform == "startup_jobs"
+    assert info.board_identifier == "engineering"
+
+
+def test_smartrecruiters_preserves_case_in_dedup_and_database() -> None:
+    from openhire.database import Database
+
+    sr_mixed = candidate_board_from_url(
+        "https://jobs.smartrecruiters.com/BoschGroup/744000165292569-role",
+        discovery_source="common_crawl",
+    )
+    sr_lower = candidate_board_from_url(
+        "https://jobs.smartrecruiters.com/boschgroup",
+        discovery_source="wayback",
+    )
+    assert sr_mixed is not None and sr_lower is not None
+
+    deduped = deduplicate_candidates([sr_mixed, sr_lower])
+    identifiers = {item.board_identifier for item in deduped}
+    assert identifiers == {"BoschGroup", "boschgroup"}
+
+    db = Database(":memory:")
+    try:
+        id_mixed = db.upsert_candidate_board(sr_mixed)
+        id_lower = db.upsert_candidate_board(sr_lower)
+        assert id_mixed != id_lower
+        fetched = db.get_board_by_identifier("smartrecruiters", "BoschGroup")
+        assert fetched is not None
+        assert fetched.board_identifier == "BoschGroup"
+        assert fetched.board_url == "https://jobs.smartrecruiters.com/BoschGroup"
+    finally:
+        db.close()
+
+
+def test_expand_prefix_pattern_handles_recruitee_subdomains() -> None:
+    from openhire.harvesting import _expand_prefix_pattern
+
+    assert _expand_prefix_pattern("*.recruitee.com/*", "b") == "*.recruitee.com/*"
+    assert _expand_prefix_pattern("apply.workable.com/*", "h") == "apply.workable.com/h*"
+
+
+@pytest.mark.parametrize(
+    ("url", "classification", "platform", "identifier", "board_url"),
+    [
+        (
+            "https://cheq.zohorecruit.in/jobs/Careers",
+            CandidateClassification.COMPANY_BOARD,
+            "zohorecruit",
+            "cheq",
+            "https://cheq.zohorecruit.in/jobs/Careers",
+        ),
+        (
+            "https://1ddn.zohorecruit.com/jobs/Careers/991000",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "zohorecruit",
+            "1ddn",
+            "https://1ddn.zohorecruit.com/jobs/Careers",
+        ),
+        (
+            "https://vyaparapp.keka.com/careers",
+            CandidateClassification.COMPANY_BOARD,
+            "keka",
+            "vyaparapp",
+            "https://vyaparapp.keka.com/careers",
+        ),
+        (
+            "https://wishlink.keka.com/careers/jobdetails/1234",
+            CandidateClassification.INDIVIDUAL_JOB,
+            "keka",
+            "wishlink",
+            "https://wishlink.keka.com/careers",
+        ),
+        (
+            "https://csdemo.keka.com/careers",
+            CandidateClassification.UNSUPPORTED,
+            "keka",
+            None,
+            None,
+        ),
+    ],
+)
+def test_indian_ats_url_classification(
+    url: str,
+    classification: CandidateClassification,
+    platform: str,
+    identifier: str | None,
+    board_url: str | None,
+) -> None:
+    info = classify_candidate_url(url)
+    assert info.classification is classification
+    assert info.ats_platform == platform
+    assert info.board_identifier == identifier
+    assert info.board_url == board_url

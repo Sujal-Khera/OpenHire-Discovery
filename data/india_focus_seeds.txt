@@ -1,5 +1,5 @@
-# Live-verified India-hiring and APAC-remote company boards across Lever, Greenhouse, and Ashby.
-# Every candidate is re-validated against its live ATS endpoint during harvest.
+# Live-verified India-hiring and APAC-remote company boards across supported ATS platforms.
+# Every candidate was probed live before adding and is re-validated during harvest.
 
 # Lever
 https://jobs.lever.co/cred
@@ -7,6 +7,7 @@ https://jobs.lever.co/meesho
 https://jobs.lever.co/paytm
 https://jobs.lever.co/100ms
 https://jobs.lever.co/zeta
+https://jobs.lever.co/acceldata
 
 # Greenhouse
 https://boards.greenhouse.io/razorpaysoftwareprivatelimited
@@ -17,6 +18,10 @@ https://boards.greenhouse.io/gitlab
 https://boards.greenhouse.io/databricks
 https://boards.greenhouse.io/stripe
 https://boards.greenhouse.io/rubrik
+https://boards.greenhouse.io/groww
+https://boards.greenhouse.io/6sense
+https://boards.greenhouse.io/adyen
+https://boards.greenhouse.io/agoda
 
 # Ashby
 https://jobs.ashbyhq.com/supabase
@@ -27,4 +32,34 @@ https://jobs.ashbyhq.com/sarvam
 https://jobs.ashbyhq.com/linear
 https://jobs.ashbyhq.com/airbyte
 https://jobs.ashbyhq.com/modal
+https://jobs.ashbyhq.com/replit
+https://jobs.ashbyhq.com/render
+https://jobs.ashbyhq.com/anyscale
 
+# SmartRecruiters (India-dense, live totalFound > 0)
+https://jobs.smartrecruiters.com/ixigo
+https://jobs.smartrecruiters.com/METROMAKRO
+https://jobs.smartrecruiters.com/QADInc
+https://jobs.smartrecruiters.com/BoschGroup
+https://jobs.smartrecruiters.com/NielsenIQ
+https://jobs.smartrecruiters.com/WesternDigital
+https://jobs.smartrecruiters.com/Experian
+https://jobs.smartrecruiters.com/Sutherland
+
+# Keka (India product/tech)
+https://vyaparapp.keka.com/careers
+https://wishlink.keka.com/careers
+https://unboxrobotics.keka.com/careers
+https://wingify.keka.com/careers
+https://10decoders.keka.com/careers
+https://academian.keka.com/careers
+
+# Zoho Recruit (India tech/GCC)
+https://cheq.zohorecruit.in/jobs/Careers
+https://ganitinc.zohorecruit.in/jobs/Careers
+https://growisto.zohorecruit.in/jobs/Careers
+https://addwebsolution.zohorecruit.in/jobs/Careers
+https://datazymes.zohorecruit.in/jobs/Careers
+
+# Direct Public RSS Feeds
+https://startup.jobs/feeds/jobs?role=engineering

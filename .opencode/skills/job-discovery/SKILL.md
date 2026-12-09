@@ -37,9 +37,9 @@ In Execution-Only Mode:
 
 - Board harvesting is the primary discovery mechanism. Never ask the user for a
   company list.
-- Supported ATS platforms in V1 are **Lever**, **Greenhouse**, and **Ashby**.
-  Do not select Workday, SmartRecruiters, Workable, Recruitee, or any other
-  platform.
+- Supported ATS platforms are **Lever**, **Greenhouse**, **Ashby**,
+  **Workable**, **SmartRecruiters**, **Rippling**, **Recruitee**,
+  **Zoho Recruit**, **Keka**, and **Startup Jobs RSS** (`startup_jobs`). Do not select Workday or unsupported platforms.
 - Discovery is API-first. Do not use Playwright or click Apply buttons.
 - The SQLite database is the source of truth. Excel is a generated export.
 - Never invent, estimate, round, or extrapolate statistics.
@@ -84,24 +84,36 @@ expose.
 
 | Meaning | Flag | Notes |
 |---|---|---|
-| Target role | `--role` | Required for `search`. Keep the user's wording. |
+| Multi-track profile | `--profile` | Path to multi-track YAML (e.g. `config/user_profile.yaml`); replaces `--role/--location/--skills`. |
+| Track filter | `--track` | Optional track key/name within `--profile`. |
+| Target role | `--role` | Required for `search` unless `--profile` is set. Keep the user's wording. |
 | Alternative titles | `--alt-titles` | Comma-separated, optional. |
-| Location | `--location` | Required for `search`. One location string (for example `India`, `Bengaluru`, `Remote India`). |
-| Skills | `--skills` | Comma-separated, required for `search`. |
+| Location | `--location` | Required for `search` unless `--profile` is set. |
+| Skills | `--skills` | Comma-separated, required unless `--profile` is set. |
 | Employment types | `--employment-type` | Comma-separated, optional (for example `Internship,Full-time`). |
 | Exclusions | `--exclude` | Comma-separated keywords or titles to reject. |
-| ATS platforms | `--ats` | Comma-separated subset of `lever,greenhouse,ashby`. |
+| ATS platforms | `--ats` | Comma-separated subset of `lever,greenhouse,ashby,workable,smartrecruiters,rippling,recruitee,zohorecruit,keka,startup_jobs`. |
 | Link verification | `--verify-links` / `--no-verify-links` | Verification is on by default. |
+| Pending boards | `--include-pending-boards` | Include `pending_validation` rows in `Companies Discovered` (omitted by default). |
+| Semantic judge | `--llm-judge` / `--no-llm-judge` | Toggle Stage 2.5 local Ollama semantic judge (`--llm-model` overrides model). |
+| Delta filters | `--only-new` / `--since-days` | Restrict exported relevant jobs to newly discovered roles (`<=7d` or `N` days). |
 | Output file or directory | `--output` | Optional. Use an explicit path when the user asks for one. |
 | Database | `--db` | Optional. Defaults to `data/openhire.db`. |
 | Config file | `--config` | Optional. Defaults to `config/settings.yaml`. |
 | Validation limit | `--limit` | `harvest` and `poll` only. Bounds the operation. |
+| Pending backlog only | `--validate-pending-only` | `harvest` only. Validates existing `pending_validation` rows in SQLite without re-harvesting. |
 | Ignore poll schedule | `--force` | `poll` only. Use only when the user asks to refresh everything. |
+| Regional polling tier | `--tier` | `poll` only (`target` or `all`, default `all`). |
 
 The CLI accepts flags before or after the subcommand. Prefer putting them after
 the subcommand.
 
 Examples:
+
+```bash
+python -m openhire search --profile config/user_profile.yaml
+python -m openhire search --profile config/user_profile.yaml --track backend_intern
+```
 
 ```bash
 python -m openhire search \
@@ -123,8 +135,11 @@ python -m openhire search \
 ```
 
 ```bash
-python -m openhire harvest --ats "lever,greenhouse,ashby" --limit 50
-python -m openhire poll --ats "lever,greenhouse,ashby" --limit 100
+python -m openhire harvest --ats "lever,greenhouse,ashby,workable,smartrecruiters,rippling,recruitee,zohorecruit,keka" --limit 50
+python -m openhire harvest --validate-pending-only --limit 500
+python -m openhire poll --ats "lever,greenhouse,ashby,workable,smartrecruiters,rippling,recruitee,zohorecruit,keka" --limit 100
+python -m openhire poll --tier target --limit 250
+python -m openhire search --profile config/user_profile.yaml --only-new --since-days 3
 ```
 
 On Windows, use the project interpreter explicitly if the shell does not
@@ -150,7 +165,8 @@ Report these fields when present:
 - `registry_boards`, `registry_active_boards`, `registry_empty_boards`
 - `selected_boards`, `boards_polled`, `jobs_retrieved`, `new_jobs`,
   `updated_jobs`, `unobserved_jobs`
-- `boards_considered`, `jobs_considered`, `relevant_jobs`, `match_counts`
+- `boards_considered`, `jobs_considered`, `relevant_jobs`, `match_counts`,
+  `matched_by_track`
 - `application_links_checked`, `application_link_status_counts`,
   `unresolved_links`, `failed_requests`
 - `errors` and any `error_summary`

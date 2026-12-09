@@ -16,6 +16,10 @@ BOARD_URLS = {
     "lever": "https://jobs.lever.co/{identifier}",
     "greenhouse": "https://boards.greenhouse.io/{identifier}",
     "ashby": "https://jobs.ashbyhq.com/{identifier}",
+    "workable": "https://apply.workable.com/{identifier}",
+    "smartrecruiters": "https://jobs.smartrecruiters.com/{identifier}",
+    "rippling": "https://ats.rippling.com/{identifier}/jobs",
+    "recruitee": "https://{identifier}.recruitee.com",
 }
 
 
@@ -386,3 +390,122 @@ def test_validation_url_quotes_identifiers() -> None:
         BoardValidator.build_validation_url(candidate)
         == "https://api.lever.co/v0/postings/a%20b%2Fc?mode=json"
     )
+
+
+@pytest.mark.parametrize(
+    "platform, identifier, active_payload, empty_payload, expected_jobs, expected_name",
+    [
+        (
+            "workable",
+            "huggingface",
+            {"name": "Hugging Face", "jobs": [{"id": 1}, {"id": 2}]},
+            {"name": "Hugging Face", "jobs": []},
+            2,
+            "Hugging Face",
+        ),
+        (
+            "smartrecruiters",
+            "BoschGroup",
+            {
+                "totalFound": 5122,
+                "content": [
+                    {"id": "1", "company": {"identifier": "BoschGroup", "name": "Bosch Group"}}
+                ],
+            },
+            {"totalFound": 0, "content": []},
+            5122,
+            "Bosch Group",
+        ),
+        (
+            "rippling",
+            "rippling",
+            {"items": [{"id": "1"}], "totalItems": 42, "totalPages": 3},
+            {"items": [], "totalItems": 0, "totalPages": 0},
+            42,
+            None,
+        ),
+        (
+            "recruitee",
+            "bunq",
+            {"offers": [{"id": 1, "company_name": "bunq"}]},
+            {"offers": []},
+            1,
+            "bunq",
+        ),
+    ],
+)
+@respx.mock
+async def test_phase3_platforms_validate_active_empty_and_preserve_case(
+    platform: str,
+    identifier: str,
+    active_payload: object,
+    empty_payload: object,
+    expected_jobs: int,
+    expected_name: str | None,
+) -> None:
+    candidate = make_candidate(platform, identifier)
+    endpoint = BoardValidator.build_validation_url(candidate)
+    if platform == "smartrecruiters":
+        assert "/companies/BoschGroup/postings" in endpoint
+
+    respx.get(endpoint).mock(return_value=httpx.Response(200, json=active_payload))
+    active_result = await validator().validate_candidate(candidate)
+    assert active_result.board_status is BoardStatus.ACTIVE
+    assert active_result.job_count == expected_jobs
+    assert active_result.company_name == expected_name
+    assert active_result.board_identifier == identifier
+
+    respx.get(endpoint).mock(return_value=httpx.Response(200, json=empty_payload))
+    empty_result = await validator().validate_candidate(candidate)
+    assert empty_result.board_status is BoardStatus.EMPTY
+    assert empty_result.job_count == 0
+
+
+@respx.mock
+async def test_eu_fallback_and_indian_ats_validation() -> None:
+    gh_cand = make_candidate("greenhouse", "alan-eu")
+    respx.get("https://boards-api.greenhouse.io/v1/boards/alan-eu/jobs?content=true").mock(
+        return_value=httpx.Response(404)
+    )
+    respx.get("https://boards-api.eu.greenhouse.io/v1/boards/alan-eu/jobs?content=true").mock(
+        return_value=httpx.Response(200, json={"jobs": [{"id": 1}]})
+    )
+    gh_res = await validator().validate_candidate(gh_cand)
+    assert gh_res.board_status is BoardStatus.ACTIVE
+    assert gh_res.metadata["region"] == "eu"
+    assert gh_res.metadata["api_base_url"] == "https://boards-api.eu.greenhouse.io"
+
+    zr_cand = CandidateBoard(
+        ats_platform="zohorecruit",
+        board_identifier="cheq",
+        candidate_url="https://cheq.zohorecruit.in/jobs/Careers",
+        discovery_source="unit_test",
+    )
+    respx.get("https://cheq.zohorecruit.in/jobs/Careers").mock(
+        return_value=httpx.Response(
+            200,
+            text='<input id="jobs" value=\'[{"id":"1","Posting_Title":"SDE"}]\' />',
+        )
+    )
+    zr_res = await validator().validate_candidate(zr_cand)
+    assert zr_res.board_status is BoardStatus.ACTIVE
+    assert zr_res.job_count == 1
+
+    kk_cand = CandidateBoard(
+        ats_platform="keka",
+        board_identifier="wishlink",
+        candidate_url="https://wishlink.keka.com/careers",
+        discovery_source="unit_test",
+    )
+    respx.get("https://wishlink.keka.com/careers").mock(
+        return_value=httpx.Response(
+            200,
+            text="embedjobs/default/active/11111111-2222-3333-4444-555555555555",
+        )
+    )
+    respx.get(
+        "https://wishlink.keka.com/careers/api/embedjobs/default/active/11111111-2222-3333-4444-555555555555"
+    ).mock(return_value=httpx.Response(200, json=[]))
+    kk_res = await validator().validate_candidate(kk_cand)
+    assert kk_res.board_status is BoardStatus.EMPTY
+    assert kk_res.metadata["company_uuid"] == "11111111-2222-3333-4444-555555555555"

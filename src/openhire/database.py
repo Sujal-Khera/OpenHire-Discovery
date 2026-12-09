@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .discovery import is_case_sensitive_platform
 from .models import (
     ApplicationLinkCheck,
     BoardStatus,
@@ -242,6 +243,21 @@ class Database:
 
         with self.conn:
             self.conn.executescript(SCHEMA_SQL)
+        has_dups = self.conn.execute(
+            """
+            SELECT 1
+            FROM company_boards
+            GROUP BY LOWER(ats_platform), LOWER(board_identifier)
+            HAVING COUNT(*) > 1
+               AND (
+                   LOWER(ats_platform) != 'smartrecruiters'
+                   OR SUM(CASE WHEN board_status IN ('active', 'empty') THEN 1 ELSE 0 END) >= 1
+               )
+            LIMIT 1
+            """
+        ).fetchone()
+        if has_dups is not None:
+            self.merge_case_duplicate_boards()
 
     def close(self) -> None:
         self.conn.close()
@@ -270,9 +286,16 @@ class Database:
         now = _to_iso(utc_now())
 
         if isinstance(candidate, CandidateBoard):
-            ats_platform = candidate.ats_platform
-            board_identifier = candidate.board_identifier
+            ats_platform = candidate.ats_platform.strip().lower()
+            raw_identifier = candidate.board_identifier.strip()
+            board_identifier = (
+                raw_identifier
+                if is_case_sensitive_platform(ats_platform)
+                else raw_identifier.lower()
+            )
             board_url = candidate.candidate_url
+            if raw_identifier != board_identifier and raw_identifier in board_url:
+                board_url = board_url.replace(raw_identifier, board_identifier, 1)
             company_name = None
             company_website = None
             discovery_source = candidate.discovery_source
@@ -286,9 +309,16 @@ class Database:
             consecutive_failures = 0
             metadata_json = _json_dumps(candidate.metadata)
         elif isinstance(candidate, CompanyBoard):
-            ats_platform = candidate.ats_platform
-            board_identifier = candidate.board_identifier
+            ats_platform = candidate.ats_platform.strip().lower()
+            raw_identifier = candidate.board_identifier.strip()
+            board_identifier = (
+                raw_identifier
+                if is_case_sensitive_platform(ats_platform)
+                else raw_identifier.lower()
+            )
             board_url = candidate.board_url
+            if raw_identifier != board_identifier and raw_identifier in board_url:
+                board_url = board_url.replace(raw_identifier, board_identifier, 1)
             company_name = candidate.company_name
             company_website = candidate.company_website
             discovery_source = candidate.discovery_source
@@ -304,7 +334,64 @@ class Database:
         else:
             raise TypeError("candidate must be a CandidateBoard or CompanyBoard")
 
+        case_sensitive = is_case_sensitive_platform(ats_platform)
         with self.conn:
+            if case_sensitive:
+                existing = self.conn.execute(
+                    """
+                    SELECT id, board_identifier
+                    FROM company_boards
+                    WHERE LOWER(ats_platform) = ? AND board_identifier = ?
+                    ORDER BY id ASC
+                    LIMIT 1
+                    """,
+                    (ats_platform, board_identifier),
+                ).fetchone()
+            else:
+                existing = self.conn.execute(
+                    """
+                    SELECT id, board_identifier
+                    FROM company_boards
+                    WHERE LOWER(ats_platform) = ? AND LOWER(board_identifier) = ?
+                    ORDER BY CASE WHEN board_identifier = ? THEN 0 ELSE 1 END, id ASC
+                    LIMIT 1
+                    """,
+                    (ats_platform, board_identifier, board_identifier),
+                ).fetchone()
+
+            if existing is not None:
+                existing_id = int(existing["id"])
+                self.conn.execute(
+                    """
+                    UPDATE company_boards
+                    SET board_identifier = ?,
+                        board_url = ?,
+                        company_name = COALESCE(?, company_name),
+                        company_website = COALESCE(?, company_website),
+                        discovery_source = COALESCE(discovery_source, ?),
+                        source_url = COALESCE(source_url, ?),
+                        source_timestamp = COALESCE(source_timestamp, ?),
+                        metadata_json = CASE
+                            WHEN metadata_json IS NULL OR metadata_json = '{}'
+                            THEN ?
+                            ELSE metadata_json
+                        END
+                    WHERE id = ?
+                    """,
+                    (
+                        board_identifier,
+                        board_url,
+                        company_name,
+                        company_website,
+                        discovery_source,
+                        source_url,
+                        source_timestamp,
+                        metadata_json,
+                        existing_id,
+                    ),
+                )
+                return existing_id
+
             self.conn.execute(
                 """
                 INSERT INTO company_boards (
@@ -379,6 +466,194 @@ class Database:
             raise RuntimeError("candidate board upsert did not produce a row")
         return int(row["id"])
 
+    def merge_case_duplicate_boards(self) -> int:
+        """Merge boards within an ATS whose identifiers differ only by case."""
+
+        dup_keys = self.conn.execute(
+            """
+            SELECT LOWER(ats_platform) AS platform_lower,
+                   LOWER(board_identifier) AS identifier_lower
+            FROM company_boards
+            GROUP BY LOWER(ats_platform), LOWER(board_identifier)
+            HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        if not dup_keys:
+            return 0
+
+        status_rank = {
+            BoardStatus.ACTIVE.value: 0,
+            BoardStatus.EMPTY.value: 1,
+            BoardStatus.TEMPORARILY_UNAVAILABLE.value: 2,
+            BoardStatus.RATE_LIMITED.value: 3,
+            BoardStatus.INVALID.value: 4,
+            BoardStatus.UNSUPPORTED.value: 5,
+            BoardStatus.PENDING_VALIDATION.value: 6,
+        }
+        removed = 0
+        with self.conn:
+            for key_row in dup_keys:
+                platform_lower = str(key_row["platform_lower"])
+                ident_lower = str(key_row["identifier_lower"])
+                rows = self.conn.execute(
+                    """
+                    SELECT *
+                    FROM company_boards
+                    WHERE LOWER(ats_platform) = ? AND LOWER(board_identifier) = ?
+                    """,
+                    (platform_lower, ident_lower),
+                ).fetchall()
+                if len(rows) <= 1:
+                    continue
+
+                canonical_ident = ident_lower
+                if platform_lower == "smartrecruiters":
+                    discovered_canonical: str | None = None
+                    for r in rows:
+                        meta = _json_load(r["metadata_json"], {})
+                        if isinstance(meta, dict):
+                            cand = meta.get("canonical_board_identifier")
+                            if (
+                                isinstance(cand, str)
+                                and cand.strip().casefold() == ident_lower
+                            ):
+                                discovered_canonical = cand.strip()
+                                break
+                    if discovered_canonical is None:
+                        board_ids = [int(r["id"]) for r in rows]
+                        placeholders = ", ".join("?" for _ in board_ids)
+                        sample_row = self.conn.execute(
+                            f"""
+                            SELECT json_extract(raw_data_json, '$.company.identifier') AS cid
+                            FROM jobs
+                            WHERE company_board_id IN ({placeholders})
+                              AND raw_data_json IS NOT NULL
+                              AND json_extract(raw_data_json, '$.company.identifier') IS NOT NULL
+                            LIMIT 1
+                            """,
+                            board_ids,
+                        ).fetchone()
+                        if sample_row is not None and isinstance(sample_row["cid"], str):
+                            cid = sample_row["cid"].strip()
+                            if cid.casefold() == ident_lower:
+                                discovered_canonical = cid
+                    if discovered_canonical is not None:
+                        canonical_ident = discovered_canonical
+                    else:
+                        mixed_candidates = [
+                            str(r["board_identifier"])
+                            for r in sorted(
+                                rows,
+                                key=lambda r: (
+                                    status_rank.get(str(r["board_status"] or ""), 9),
+                                    0 if str(r["board_identifier"]) != ident_lower else 1,
+                                    int(r["id"]),
+                                ),
+                            )
+                        ]
+                        canonical_ident = mixed_candidates[0]
+
+                    ordered = sorted(
+                        rows,
+                        key=lambda r: (
+                            0 if str(r["board_identifier"]) == canonical_ident else 1,
+                            status_rank.get(str(r["board_status"] or ""), 9),
+                            int(r["id"]),
+                        ),
+                    )
+                else:
+                    ordered = sorted(
+                        rows,
+                        key=lambda r: (
+                            status_rank.get(str(r["board_status"] or ""), 9),
+                            0 if r["board_identifier"] == ident_lower else 1,
+                            int(r["id"]),
+                        ),
+                    )
+                winner = ordered[0]
+                winner_id = int(winner["id"])
+
+                company_name = winner["company_name"]
+                company_website = winner["company_website"]
+                discovery_source = winner["discovery_source"]
+                source_url = winner["source_url"]
+                source_timestamp = winner["source_timestamp"]
+                first_discovered = winner["first_discovered_at"]
+
+                for loser in ordered[1:]:
+                    loser_id = int(loser["id"])
+                    company_name = company_name or loser["company_name"]
+                    company_website = company_website or loser["company_website"]
+                    discovery_source = discovery_source or loser["discovery_source"]
+                    source_url = source_url or loser["source_url"]
+                    source_timestamp = source_timestamp or loser["source_timestamp"]
+                    if loser["first_discovered_at"] and (
+                        not first_discovered
+                        or str(loser["first_discovered_at"]) < str(first_discovered)
+                    ):
+                        first_discovered = loser["first_discovered_at"]
+
+                    # Reassign non-colliding jobs from loser to winner, then drop duplicates.
+                    self.conn.execute(
+                        """
+                        UPDATE jobs
+                        SET company_board_id = ?
+                        WHERE company_board_id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM jobs AS existing
+                              WHERE existing.company_board_id = ?
+                                AND existing.external_job_id = jobs.external_job_id
+                          )
+                        """,
+                        (winner_id, loser_id, winner_id),
+                    )
+                    self.conn.execute(
+                        "DELETE FROM jobs WHERE company_board_id = ?",
+                        (loser_id,),
+                    )
+                    self.conn.execute(
+                        "DELETE FROM company_boards WHERE id = ?",
+                        (loser_id,),
+                    )
+                    removed += 1
+
+                target_ident = (
+                    canonical_ident if platform_lower == "smartrecruiters" else ident_lower
+                )
+                winner_url = str(winner["board_url"])
+                raw_winner_ident = str(winner["board_identifier"])
+                if raw_winner_ident != target_ident and raw_winner_ident in winner_url:
+                    winner_url = winner_url.replace(raw_winner_ident, target_ident, 1)
+
+                self.conn.execute(
+                    """
+                    UPDATE company_boards
+                    SET ats_platform = ?,
+                        board_identifier = ?,
+                        board_url = ?,
+                        company_name = ?,
+                        company_website = ?,
+                        discovery_source = ?,
+                        source_url = ?,
+                        source_timestamp = ?,
+                        first_discovered_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        platform_lower,
+                        target_ident,
+                        winner_url,
+                        company_name,
+                        company_website,
+                        discovery_source,
+                        source_url,
+                        source_timestamp,
+                        first_discovered,
+                        winner_id,
+                    ),
+                )
+        return removed
+
     def get_board(self, board_id: int) -> CompanyBoard | None:
         row = self.conn.execute(
             "SELECT * FROM company_boards WHERE id = ?", (board_id,)
@@ -388,14 +663,26 @@ class Database:
     def get_board_by_identifier(
         self, ats_platform: str, board_identifier: str
     ) -> CompanyBoard | None:
-        row = self.conn.execute(
-            """
-            SELECT *
-            FROM company_boards
-            WHERE ats_platform = ? AND board_identifier = ?
-            """,
-            (ats_platform, board_identifier),
-        ).fetchone()
+        if is_case_sensitive_platform(ats_platform):
+            row = self.conn.execute(
+                """
+                SELECT *
+                FROM company_boards
+                WHERE LOWER(ats_platform) = LOWER(?) AND board_identifier = ?
+                LIMIT 1
+                """,
+                (ats_platform.strip(), board_identifier.strip()),
+            ).fetchone()
+        else:
+            row = self.conn.execute(
+                """
+                SELECT *
+                FROM company_boards
+                WHERE LOWER(ats_platform) = LOWER(?) AND LOWER(board_identifier) = LOWER(?)
+                LIMIT 1
+                """,
+                (ats_platform.strip(), board_identifier.strip()),
+            ).fetchone()
         return self._row_to_company_board(row) if row is not None else None
 
     def list_boards(
@@ -433,6 +720,56 @@ class Database:
 
         rows = self.conn.execute(sql, params).fetchall()
         return [self._row_to_company_board(row) for row in rows]
+
+    def list_boards_stratified(
+        self,
+        *,
+        status: BoardStatus | str | Iterable[BoardStatus | str] | None = None,
+        platforms: Iterable[str] | None = None,
+        limit: int | None = None,
+    ) -> list[CompanyBoard]:
+        """Select boards round-robin across ATS platforms and leading characters (0-9, a-z)."""
+
+        boards = self.list_boards(status=status)
+        if platforms is not None:
+            allowed = {p.strip().lower() for p in platforms if p and p.strip()}
+            boards = [b for b in boards if b.ats_platform.lower() in allowed]
+        if not boards:
+            return []
+        if limit is not None and limit <= 0:
+            return []
+
+        def _leading_char(identifier: str) -> str:
+            for ch in identifier.strip().casefold():
+                if ch.isalnum():
+                    return ch
+            return "0"
+
+        buckets: dict[tuple[str, str], list[CompanyBoard]] = {}
+        for board in boards:
+            key = (board.ats_platform.lower(), _leading_char(board.board_identifier))
+            buckets.setdefault(key, []).append(board)
+
+        for items in buckets.values():
+            items.sort(key=lambda b: (b.board_identifier.casefold(), b.id or 0))
+
+        # Order keys so every pass hits all characters 0-9, a-z across platforms.
+        slot_keys = sorted(buckets.keys(), key=lambda item: (item[1], item[0]))
+        ordered: list[CompanyBoard] = []
+        idx = 0
+        while True:
+            progressed = False
+            for slot in slot_keys:
+                items = buckets[slot]
+                if idx < len(items):
+                    ordered.append(items[idx])
+                    progressed = True
+                    if limit is not None and len(ordered) >= limit:
+                        return ordered
+            if not progressed:
+                break
+            idx += 1
+        return ordered
 
     def count_boards(
         self,
@@ -518,6 +855,7 @@ class Database:
         company_name: str | None = None,
         last_polled_at: datetime | str | None = None,
         next_poll_at: datetime | str | None = None,
+        metadata: dict[str, Any] | None = None,
         increment_failures: bool = False,
         reset_failures: bool = False,
     ) -> None:
@@ -540,6 +878,10 @@ class Database:
         if next_poll_at is not None:
             assignments.append("next_poll_at = ?")
             params.append(_to_iso(next_poll_at))
+
+        if metadata is not None:
+            assignments.append("metadata_json = ?")
+            params.append(_json_dumps(metadata))
 
         if increment_failures:
             assignments.append("consecutive_failures = consecutive_failures + 1")
@@ -618,6 +960,56 @@ class Database:
 
         rows = self.conn.execute(sql, params).fetchall()
         return [self._row_to_company_board(row) for row in rows]
+
+    def list_boards_stratified(
+        self,
+        *,
+        status: BoardStatus | str | Iterable[BoardStatus | str] | None = None,
+        platforms: Iterable[str] | None = None,
+        limit: int | None = None,
+    ) -> list[CompanyBoard]:
+        """Select boards round-robin across ATS platforms and leading characters (0-9, a-z)."""
+
+        boards = self.list_boards(status=status)
+        if platforms is not None:
+            allowed = {p.strip().lower() for p in platforms if p and p.strip()}
+            boards = [b for b in boards if b.ats_platform.lower() in allowed]
+        if not boards:
+            return []
+        if limit is not None and limit <= 0:
+            return []
+
+        def _leading_char(identifier: str) -> str:
+            for ch in identifier.strip().casefold():
+                if ch.isalnum():
+                    return ch
+            return "0"
+
+        buckets: dict[tuple[str, str], list[CompanyBoard]] = {}
+        for board in boards:
+            key = (board.ats_platform.lower(), _leading_char(board.board_identifier))
+            buckets.setdefault(key, []).append(board)
+
+        for items in buckets.values():
+            items.sort(key=lambda b: (b.board_identifier.casefold(), b.id or 0))
+
+        # Order keys so every pass hits all characters 0-9, a-z across platforms.
+        slot_keys = sorted(buckets.keys(), key=lambda item: (item[1], item[0]))
+        ordered: list[CompanyBoard] = []
+        idx = 0
+        while True:
+            progressed = False
+            for slot in slot_keys:
+                items = buckets[slot]
+                if idx < len(items):
+                    ordered.append(items[idx])
+                    progressed = True
+                    if limit is not None and len(ordered) >= limit:
+                        return ordered
+            if not progressed:
+                break
+            idx += 1
+        return ordered
 
     # ------------------------------------------------------------------
     # Job repository
@@ -956,15 +1348,18 @@ class Database:
         ids = sorted({int(job_id) for job_id in job_ids})
         if not ids:
             return {}
-        placeholders = ", ".join("?" for _ in ids)
-        rows = self.conn.execute(
-            f"SELECT id, raw_data_json FROM jobs WHERE id IN ({placeholders})",
-            ids,
-        ).fetchall()
         result: dict[int, dict[str, Any] | None] = {}
-        for row in rows:
-            raw_data = _json_load(row["raw_data_json"], None)
-            result[int(row["id"])] = raw_data if isinstance(raw_data, dict) else None
+        chunk_size = 500
+        for start in range(0, len(ids), chunk_size):
+            batch = ids[start : start + chunk_size]
+            placeholders = ", ".join("?" for _ in batch)
+            rows = self.conn.execute(
+                f"SELECT id, raw_data_json FROM jobs WHERE id IN ({placeholders})",
+                batch,
+            ).fetchall()
+            for row in rows:
+                raw_data = _json_load(row["raw_data_json"], None)
+                result[int(row["id"])] = raw_data if isinstance(raw_data, dict) else None
         return result
 
     def count_jobs(self, *, company_board_id: int | None = None) -> int:
@@ -1030,16 +1425,26 @@ class Database:
         self,
         updates: Iterable[tuple[int, MatchResult]],
     ) -> int:
-        """Store matching results for many jobs in a single SQLite transaction."""
+        """Persist changed matching results for many jobs in one transaction."""
 
-        rows: list[tuple[float | None, str, str, int]] = []
+        rows: list[tuple[Any, ...]] = []
         for job_id, match in updates:
             category_value = (
                 match.category.value
                 if isinstance(match.category, MatchCategory)
                 else MatchCategory(match.category).value
             )
-            rows.append((match.score, category_value, match.reason, job_id))
+            rows.append(
+                (
+                    match.score,
+                    category_value,
+                    match.reason,
+                    job_id,
+                    match.score,
+                    category_value,
+                    match.reason,
+                )
+            )
 
         if not rows:
             return 0
@@ -1052,7 +1457,73 @@ class Database:
                     match_category = ?,
                     match_reason = ?
                 WHERE id = ?
+                  AND (
+                      match_score IS NOT ?
+                      OR match_category IS NOT ?
+                      OR match_reason IS NOT ?
+                  )
                 """,
+                rows,
+            )
+        return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)
+
+    def update_job_enrichments_batch(
+        self,
+        updates: Iterable[tuple[int, str | None, list[str] | None]],
+    ) -> int:
+        """Persist backfilled summary and skills for jobs in a single transaction."""
+
+        rows: list[tuple[Any, ...]] = []
+        for job_id, summary, skills in updates:
+            skills_json = _json_dumps(skills) if skills is not None else None
+            rows.append(
+                (
+                    summary,
+                    skills_json,
+                    job_id,
+                    summary,
+                    skills_json,
+                )
+            )
+
+        if not rows:
+            return 0
+
+        with self.conn:
+            cursor = self.conn.executemany(
+                """
+                UPDATE jobs
+                SET summary = COALESCE(?, summary),
+                    skills_json = COALESCE(?, skills_json)
+                WHERE id = ?
+                  AND (
+                      (? IS NOT NULL AND (summary IS NULL OR summary = ''))
+                      OR (? IS NOT NULL AND (skills_json IS NULL OR skills_json = '[]'))
+                  )
+                """,
+                rows,
+            )
+        return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)
+
+    def update_job_raw_metadata_batch(
+        self,
+        metadata_key: str,
+        updates: Mapping[int, dict[str, Any]],
+    ) -> int:
+        """Merge a top-level metadata key into ``jobs.raw_data_json`` in one transaction."""
+
+        if not updates:
+            return 0
+        existing_raw = self.get_jobs_raw_data(updates.keys())
+        rows: list[tuple[str, int]] = []
+        for job_id, value in updates.items():
+            merged = dict(existing_raw.get(int(job_id)) or {})
+            merged[metadata_key] = value
+            rows.append((_json_dumps(merged) or "{}", int(job_id)))
+
+        with self.conn:
+            cursor = self.conn.executemany(
+                "UPDATE jobs SET raw_data_json = ? WHERE id = ?",
                 rows,
             )
         return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)
@@ -1105,16 +1576,26 @@ class Database:
         self,
         updates: Iterable[tuple[int, MatchResult]],
     ) -> int:
-        """Store matching results for many jobs in a single SQLite transaction."""
+        """Persist changed matching results for many jobs in one transaction."""
 
-        rows: list[tuple[float | None, str, str, int]] = []
+        rows: list[tuple[Any, ...]] = []
         for job_id, match in updates:
             category_value = (
                 match.category.value
                 if isinstance(match.category, MatchCategory)
                 else MatchCategory(match.category).value
             )
-            rows.append((match.score, category_value, match.reason, job_id))
+            rows.append(
+                (
+                    match.score,
+                    category_value,
+                    match.reason,
+                    job_id,
+                    match.score,
+                    category_value,
+                    match.reason,
+                )
+            )
 
         if not rows:
             return 0
@@ -1127,7 +1608,73 @@ class Database:
                     match_category = ?,
                     match_reason = ?
                 WHERE id = ?
+                  AND (
+                      match_score IS NOT ?
+                      OR match_category IS NOT ?
+                      OR match_reason IS NOT ?
+                  )
                 """,
+                rows,
+            )
+        return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)
+
+    def update_job_enrichments_batch(
+        self,
+        updates: Iterable[tuple[int, str | None, list[str] | None]],
+    ) -> int:
+        """Persist backfilled summary and skills for jobs in a single transaction."""
+
+        rows: list[tuple[Any, ...]] = []
+        for job_id, summary, skills in updates:
+            skills_json = _json_dumps(skills) if skills is not None else None
+            rows.append(
+                (
+                    summary,
+                    skills_json,
+                    job_id,
+                    summary,
+                    skills_json,
+                )
+            )
+
+        if not rows:
+            return 0
+
+        with self.conn:
+            cursor = self.conn.executemany(
+                """
+                UPDATE jobs
+                SET summary = COALESCE(?, summary),
+                    skills_json = COALESCE(?, skills_json)
+                WHERE id = ?
+                  AND (
+                      (? IS NOT NULL AND (summary IS NULL OR summary = ''))
+                      OR (? IS NOT NULL AND (skills_json IS NULL OR skills_json = '[]'))
+                  )
+                """,
+                rows,
+            )
+        return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)
+
+    def update_job_raw_metadata_batch(
+        self,
+        metadata_key: str,
+        updates: Mapping[int, dict[str, Any]],
+    ) -> int:
+        """Merge a top-level metadata key into ``jobs.raw_data_json`` in one transaction."""
+
+        if not updates:
+            return 0
+        existing_raw = self.get_jobs_raw_data(updates.keys())
+        rows: list[tuple[str, int]] = []
+        for job_id, value in updates.items():
+            merged = dict(existing_raw.get(int(job_id)) or {})
+            merged[metadata_key] = value
+            rows.append((_json_dumps(merged) or "{}", int(job_id)))
+
+        with self.conn:
+            cursor = self.conn.executemany(
+                "UPDATE jobs SET raw_data_json = ? WHERE id = ?",
                 rows,
             )
         return int(cursor.rowcount) if cursor.rowcount is not None else len(rows)

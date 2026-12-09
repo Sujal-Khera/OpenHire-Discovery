@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+from urllib.parse import quote
+
+import httpx
 
 from ..models import (
     ApplicationLinkStatus,
     BoardStatus,
     CandidateBoard,
+    CompanyBoard,
     NormalizedJob,
 )
 from .base import (
     ATSAdapterError,
     BaseATSAdapter,
+    FetchJobsResult,
     as_identifier,
     as_str,
     as_str_list,
     dedupe_strings,
+    extract_job_skills,
+    extract_job_summary,
     html_to_text,
     normalize_title,
+    parse_iso_datetime,
 )
 
 
@@ -32,6 +40,51 @@ class GreenhouseAdapter(BaseATSAdapter):
         "https://boards-api.greenhouse.io/v1/boards/"
         "{identifier}/jobs?content=true"
     )
+    eu_api_base_url = "https://boards-api.eu.greenhouse.io"
+
+    def build_jobs_url(self, board: CandidateBoard | CompanyBoard | str) -> str:
+        candidate = self.identify_board(board)
+        if candidate is None:
+            raise ValueError(
+                f"Board does not belong to the {self.platform} adapter"
+            )
+        identifier = quote(candidate.board_identifier, safe="")
+        api_base = candidate.metadata.get("api_base_url")
+        if isinstance(api_base, str) and api_base.strip():
+            return f"{api_base.strip().rstrip('/')}/v1/boards/{identifier}/jobs?content=true"
+        if candidate.metadata.get("region") == "eu":
+            return f"{self.eu_api_base_url}/v1/boards/{identifier}/jobs?content=true"
+        return self.jobs_api_url_template.format(identifier=identifier)
+
+    async def _fetch_jobs(
+        self, candidate: CandidateBoard, client: httpx.AsyncClient
+    ) -> FetchJobsResult:
+        result = await super()._fetch_jobs(candidate, client)
+        if (
+            result.error is not None
+            and result.http_status == 404
+            and result.endpoint
+            and "boards-api.greenhouse.io" in result.endpoint
+        ):
+            eu_candidate = candidate.model_copy(
+                update={
+                    "metadata": {
+                        **candidate.metadata,
+                        "api_base_url": self.eu_api_base_url,
+                        "region": "eu",
+                    }
+                }
+            )
+            eu_result = await super()._fetch_jobs(eu_candidate, client)
+            if eu_result.error is None:
+                eu_result.metadata.update(
+                    {
+                        "api_base_url": self.eu_api_base_url,
+                        "region": "eu",
+                    }
+                )
+                return eu_result
+        return result
 
     def _extract_raw_jobs(self, payload: Any) -> list[dict[str, Any]]:
         if not isinstance(payload, dict) or not isinstance(
@@ -77,16 +130,23 @@ class GreenhouseAdapter(BaseATSAdapter):
             else ApplicationLinkStatus.UNRESOLVED
         )
 
+        description = html_to_text(raw_job.get("content"))
+        date_posted = parse_iso_datetime(
+            raw_job.get("first_published")
+        ) or parse_iso_datetime(raw_job.get("updated_at"))
+
         return NormalizedJob(
             external_job_id=as_identifier(raw_job.get("id")),
             job_title=title,
             normalized_title=normalize_title(title),
-            description=html_to_text(raw_job.get("content")),
+            description=description,
+            summary=extract_job_summary(description, title=title),
             locations=locations,
+            skills=extract_job_skills(title, description),
             job_posting_url=absolute_url,
             application_url=application_url,
             application_status=application_status,
-            date_posted=None,
+            date_posted=date_posted,
             extraction_method="greenhouse_api",
             raw_data=dict(raw_job),
         )

@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -27,6 +27,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from .ats.base import extract_job_skills, extract_job_summary, normalize_title
 from .database import Database
 from .models import (
     ApplicationLinkStatus,
@@ -35,6 +36,7 @@ from .models import (
     NormalizedJob,
     SearchProfile,
     SearchRun,
+    UserProfileConfig,
 )
 
 UTC = timezone.utc
@@ -66,6 +68,11 @@ RELEVANT_JOBS_HEADERS: tuple[str, ...] = (
     "Match Score",
     "Match Category",
     "Match Reason",
+    "Matched Track",
+    "Posted Age (Days)",
+    "Is New (<=7d)",
+    "Compensation",
+    "LLM Verdict",
 )
 
 #: Exact Section 11.2 column order.
@@ -153,11 +160,14 @@ _WRAP_TOP_ALIGNMENT = Alignment(vertical="top", wrap_text=True)
 # openpyxl refuses control characters that are invalid in XML 1.0.
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _FILENAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_TRACK_PREFIX_RE = re.compile(r"^\[Track:\s*([^\]]+)\]\s*")
+_DEDUP_NORM_RE = re.compile(r"[^a-z0-9]+")
 _MAX_CELL_LENGTH = 32_767
 
 _WIDTHS: dict[str, tuple[int, ...]] = {
     RELEVANT_JOBS_SHEET: (
-        24, 28, 13, 30, 24, 14, 16, 38, 60, 34, 40, 40, 22, 14, 20, 20, 20, 12, 16, 55,
+        24, 28, 13, 30, 24, 14, 16, 38, 60, 34, 40, 40, 22, 14, 20, 20, 20, 12, 16, 55, 24,
+        16, 14, 28, 34,
     ),
     COMPANIES_DISCOVERED_SHEET: (26, 30, 13, 22, 38, 22, 20, 20, 20, 22, 18),
     SEARCH_LOG_SHEET: (9, 16, 50, 22, 22, 16, 16, 14, 14, 12, 14, 18, 20),
@@ -251,16 +261,164 @@ def _sanitize_component(value: str | None, fallback: str) -> str:
 
 
 def _profile_filename_parts(
-    profile: SearchProfile | None,
+    profile: SearchProfile | UserProfileConfig | None,
 ) -> tuple[str, str]:
     if profile is None:
         return "All", "All"
+    if isinstance(profile, UserProfileConfig):
+        enabled = [item for item in profile.tracks.values() if item.enabled]
+        raw_role = enabled[0].name if len(enabled) == 1 else "MultiTrack"
+        role = _sanitize_component(raw_role, "MultiTrack")
+        raw_location = ", ".join(
+            location.strip() for location in profile.locations[:2] if location.strip()
+        )
+        location = _sanitize_component(raw_location, "All")
+        return role, location
     role = _sanitize_component(profile.role, "All")
     raw_location = ", ".join(
         location.strip() for location in profile.locations if location.strip()
     )
     location = _sanitize_component(raw_location, "All")
     return role, location
+
+
+def _dedup_norm(value: str | None) -> str:
+    if not value:
+        return ""
+    return _DEDUP_NORM_RE.sub(" ", value.casefold()).strip()
+
+
+def _extract_matched_track(
+    reason: str | None, fallback_track: str = ""
+) -> str:
+    if reason:
+        match = _TRACK_PREFIX_RE.match(reason)
+        if match:
+            return match.group(1).strip()
+    return fallback_track
+
+
+def _utc_aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _posted_age_days(job: NormalizedJob, now: datetime) -> int | None:
+    posted = _utc_aware(job.date_posted)
+    if posted is None:
+        return None
+    return max(0, (now - posted).days)
+
+
+def _is_new_job_label(job: NormalizedJob, now: datetime) -> str:
+    discovered = _utc_aware(job.first_discovered_at)
+    ref = discovered or _utc_aware(job.date_posted)
+    if ref is None:
+        return ""
+    return "Yes" if (now - ref) <= timedelta(days=7) else "No"
+
+
+def _format_numeric_range(
+    low: Any, high: Any, *, currency: str = "", interval: str = ""
+) -> str:
+    parts: list[str] = []
+    for num in (low, high):
+        if isinstance(num, (int, float)) and not isinstance(num, bool) and num > 0:
+            parts.append(f"{num:,.0f}" if float(num).is_integer() else f"{num:,.2f}")
+    if not parts:
+        return ""
+    span = " - ".join(parts) if len(parts) == 2 and parts[0] != parts[1] else parts[0]
+    prefix = f"{currency.strip()} " if isinstance(currency, str) and currency.strip() else ""
+    suffix = f" / {interval.strip()}" if isinstance(interval, str) and interval.strip() else ""
+    return f"{prefix}{span}{suffix}".strip()
+
+
+def _extract_compensation(raw_data: Mapping[str, Any] | None) -> str:
+    """Extract normalized compensation string when exposed in ATS raw payload."""
+
+    if not isinstance(raw_data, Mapping):
+        return ""
+
+    # Ashby (?includeCompensation=true)
+    comp = raw_data.get("compensation")
+    if isinstance(comp, Mapping):
+        for key in (
+            "compensationTierSummary",
+            "scrapeableCompensationSalarySummary",
+        ):
+            val = comp.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        components = comp.get("summaryComponents")
+        if isinstance(components, list):
+            for item in components:
+                if isinstance(item, Mapping):
+                    formatted = _format_numeric_range(
+                        item.get("minValue"),
+                        item.get("maxValue"),
+                        currency=str(item.get("currencyCode") or ""),
+                        interval=str(item.get("interval") or ""),
+                    )
+                    if formatted:
+                        return formatted
+
+    # Rippling (payRangeDetails list)
+    pay_details = raw_data.get("payRangeDetails")
+    if isinstance(pay_details, list):
+        for item in pay_details:
+            if not isinstance(item, Mapping):
+                continue
+            formatted = _format_numeric_range(
+                item.get("rangeStart"),
+                item.get("rangeEnd"),
+                currency=str(item.get("currency") or ""),
+                interval=str(item.get("frequency") or ""),
+            )
+            if formatted:
+                return formatted
+
+    # Keka (salaryRangeFormat / salaryRange)
+    salary_fmt = raw_data.get("salaryRangeFormat")
+    if isinstance(salary_fmt, str) and salary_fmt.strip():
+        return salary_fmt.strip()
+    for key in ("salaryRange", "salary"):
+        sal = raw_data.get(key)
+        if isinstance(sal, str) and sal.strip():
+            return sal.strip()
+        if isinstance(sal, Mapping):
+            formatted = _format_numeric_range(
+                sal.get("min") or sal.get("minSalary") or sal.get("from"),
+                sal.get("max") or sal.get("maxSalary") or sal.get("to"),
+                currency=str(sal.get("currency") or sal.get("currencyCode") or ""),
+                interval=str(sal.get("interval") or sal.get("period") or ""),
+            )
+            if formatted:
+                return formatted
+
+    return ""
+
+
+def _extract_llm_verdict(
+    raw_data: Mapping[str, Any] | None, *, match_reason: str | None = None
+) -> str:
+    if isinstance(raw_data, Mapping):
+        cached = raw_data.get("_openhire_llm_judge")
+        if isinstance(cached, Mapping):
+            verdict = str(cached.get("verdict") or "").strip()
+            reason = str(cached.get("reason") or "").strip()
+            if verdict and reason:
+                return f"{verdict}: {reason}"
+            if verdict:
+                return verdict
+    if isinstance(match_reason, str) and "[LLM " in match_reason:
+        idx = match_reason.find("[LLM ")
+        end = match_reason.find("]", idx)
+        if end != -1:
+            return match_reason[idx + 5 : end].strip()
+    return ""
 
 
 def default_filename(
@@ -292,6 +450,7 @@ class ExcelExporter:
         minimum_category: MatchCategory | str = MatchCategory.POSSIBLE_MATCH,
         output_dir: str | Path = "output",
         filename_pattern: str = DEFAULT_FILENAME_PATTERN,
+        include_pending_boards: bool = False,
     ) -> None:
         self.database = database
         category = _coerce_category(minimum_category)
@@ -301,6 +460,7 @@ class ExcelExporter:
         self.minimum_rank = _CATEGORY_RANK[category]
         self.output_dir = Path(output_dir)
         self.filename_pattern = filename_pattern or DEFAULT_FILENAME_PATTERN
+        self.include_pending_boards = include_pending_boards
 
     # ------------------------------------------------------------------
     # Public API
@@ -331,12 +491,17 @@ class ExcelExporter:
     def export(
         self,
         *,
-        profile: SearchProfile | None = None,
+        profile: SearchProfile | UserProfileConfig | None = None,
         output_path: str | Path | None = None,
         platforms: Iterable[str] | None = None,
         today: datetime | None = None,
+        include_pending_boards: bool | None = None,
+        only_new: bool = False,
+        since_days: int | None = None,
+        ignored_urls: set[str] | None = None,
         _board_map: Mapping[int, Any] | None = None,
         _jobs: Sequence[NormalizedJob] | None = None,
+        _raw_data_by_id: Mapping[int, Mapping[str, Any] | None] | None = None,
     ) -> Path:
         """Generate the workbook and return the written path."""
 
@@ -357,7 +522,30 @@ class ExcelExporter:
                 if job.company_board_id in board_map
             ]
         runs = self.database.list_search_runs()
-        relevant_jobs = self._select_relevant_jobs(jobs)
+        now_dt = (
+            datetime(today.year, today.month, today.day, 23, 59, 59, tzinfo=UTC)
+            if today is not None
+            else datetime.now(UTC)
+        )
+        relevant_jobs = self._select_relevant_jobs(
+            jobs,
+            board_map=board_map,
+            only_new=only_new,
+            since_days=since_days,
+            ignored_urls=ignored_urls,
+            now=now_dt,
+        )
+
+        raw_data_by_id: dict[int, Mapping[str, Any] | None] = (
+            dict(_raw_data_by_id) if _raw_data_by_id is not None else {}
+        )
+        missing_raw_ids = [
+            job.id
+            for job in relevant_jobs
+            if job.id is not None and job.raw_data is None and job.id not in raw_data_by_id
+        ]
+        if missing_raw_ids:
+            raw_data_by_id.update(self.database.get_jobs_raw_data(missing_raw_ids))
 
         workbook = Workbook()
         relevant_sheet = workbook.active
@@ -366,14 +554,39 @@ class ExcelExporter:
         search_log_sheet = workbook.create_sheet(SEARCH_LOG_SHEET)
         issues_sheet = workbook.create_sheet(EXTRACTION_ISSUES_SHEET)
 
+        fallback_track = (
+            profile.track_name or profile.role
+            if isinstance(profile, SearchProfile)
+            else ""
+        )
+        profile_skills: tuple[str, ...] = (
+            tuple(profile.skills)
+            if isinstance(profile, SearchProfile)
+            else (tuple(profile.all_shared_skills) if isinstance(profile, UserProfileConfig) else ())
+        )
+
         relevant_count = Counter(
             job.company_board_id for job in relevant_jobs
         )
-        self._write_relevant_jobs(relevant_sheet, relevant_jobs, board_map)
+        self._write_relevant_jobs(
+            relevant_sheet,
+            relevant_jobs,
+            board_map,
+            fallback_track=fallback_track,
+            profile_skills=profile_skills,
+            raw_data_by_id=raw_data_by_id,
+            now=now_dt,
+        )
+        include_pending = (
+            self.include_pending_boards
+            if include_pending_boards is None
+            else include_pending_boards
+        )
         self._write_companies(
             companies_sheet,
             board_map.values(),
             relevant_count,
+            include_pending=include_pending,
         )
         self._write_search_log(search_log_sheet, runs)
         self._write_extraction_issues(
@@ -415,9 +628,43 @@ class ExcelExporter:
         return _CATEGORY_RANK[category] >= self.minimum_rank
 
     def _select_relevant_jobs(
-        self, jobs: Iterable[NormalizedJob]
+        self,
+        jobs: Iterable[NormalizedJob],
+        *,
+        board_map: Mapping[int, Any] | None = None,
+        only_new: bool = False,
+        since_days: int | None = None,
+        ignored_urls: set[str] | None = None,
+        now: datetime | None = None,
     ) -> list[NormalizedJob]:
-        relevant = [job for job in jobs if self._is_relevant(job)]
+        from .models import normalize_ignored_url
+
+        now_dt = _utc_aware(now) or datetime.now(UTC)
+        cutoff: datetime | None = None
+        if since_days is not None or only_new:
+            window = since_days if since_days is not None else 7
+            cutoff = now_dt - timedelta(days=max(0, window))
+
+        relevant: list[NormalizedJob] = []
+        for job in jobs:
+            if not self._is_relevant(job):
+                continue
+            if ignored_urls:
+                candidates = {
+                    normalize_ignored_url(url)
+                    for url in (
+                        job.job_posting_url,
+                        job.application_url,
+                        job.final_application_url,
+                    )
+                }
+                if candidates & ignored_urls:
+                    continue
+            if cutoff is not None:
+                ref_dt = _utc_aware(job.first_discovered_at) or _utc_aware(job.date_posted)
+                if ref_dt is None or ref_dt < cutoff:
+                    continue
+            relevant.append(job)
         relevant.sort(
             key=lambda job: (
                 -_CATEGORY_RANK[_coerce_category(job.match_category)],
@@ -428,11 +675,41 @@ class ExcelExporter:
 
         selected: list[NormalizedJob] = []
         seen: set[tuple[Any, ...]] = set()
+        seen_cross_ats: set[tuple[Any, ...]] = set()
+        seen_urls: set[str] = set()
         for job in relevant:
             key = self._job_key(job)
             if key in seen:
                 continue
+            posting_url = (job.job_posting_url or "").strip().lower()
+            if posting_url and posting_url in seen_urls:
+                continue
+            cross_key: tuple[Any, ...] | None = None
+            if board_map is not None:
+                board = board_map.get(job.company_board_id)
+                company_norm = _dedup_norm(
+                    self._company_name(board) if board is not None else ""
+                )
+                title_norm = normalize_title(job.job_title) or _dedup_norm(
+                    job.job_title
+                )
+                locations_key = tuple(
+                    sorted(
+                        _dedup_norm(loc)
+                        for loc in job.locations
+                        if isinstance(loc, str) and loc.strip()
+                    )
+                )
+                if company_norm and title_norm:
+                    cross_key = (company_norm, title_norm, locations_key)
+                    if cross_key in seen_cross_ats:
+                        continue
+
             seen.add(key)
+            if posting_url:
+                seen_urls.add(posting_url)
+            if cross_key is not None:
+                seen_cross_ats.add(cross_key)
             selected.append(job)
         return selected
 
@@ -460,7 +737,13 @@ class ExcelExporter:
         worksheet: Worksheet,
         jobs: Sequence[NormalizedJob],
         board_map: Mapping[int, Any],
+        *,
+        fallback_track: str = "",
+        profile_skills: Sequence[str] = (),
+        raw_data_by_id: Mapping[int, Mapping[str, Any] | None] | None = None,
+        now: datetime | None = None,
     ) -> None:
+        now_dt = _utc_aware(now) or datetime.now(UTC)
         rows: list[list[Any]] = []
         for job in jobs:
             board = board_map.get(job.company_board_id)
@@ -469,6 +752,26 @@ class ExcelExporter:
             application_url = (
                 job.application_url or job.final_application_url or ""
             )
+            summary = job.summary or extract_job_summary(
+                job.description, title=job.job_title
+            ) or ""
+            skills = (
+                list(job.skills)
+                if job.skills
+                else extract_job_skills(
+                    job.job_title, job.description, extra_skills=profile_skills
+                )
+            )
+            raw_data = (
+                job.raw_data
+                if job.raw_data is not None
+                else (
+                    raw_data_by_id.get(job.id)
+                    if raw_data_by_id is not None and job.id is not None
+                    else None
+                )
+            )
+            age_days = _posted_age_days(job, now_dt)
             rows.append(
                 [
                     self._company_name(board),
@@ -478,9 +781,9 @@ class ExcelExporter:
                     ", ".join(job.locations),
                     job.work_mode or "",
                     job.employment_type or "",
-                    job.summary or "",
+                    summary,
                     job.description or "",
-                    ", ".join(job.skills),
+                    ", ".join(skills),
                     job.job_posting_url or "",
                     application_url,
                     _status_text(job.application_status),
@@ -491,6 +794,11 @@ class ExcelExporter:
                     job.match_score,
                     _status_text(job.match_category),
                     job.match_reason or "",
+                    _extract_matched_track(job.match_reason, fallback_track),
+                    age_days if age_days is not None else "",
+                    _is_new_job_label(job, now_dt),
+                    _extract_compensation(raw_data),
+                    _extract_llm_verdict(raw_data, match_reason=job.match_reason),
                 ]
             )
 
@@ -500,7 +808,7 @@ class ExcelExporter:
             rows,
             hyperlink_columns=(11, 12),
             date_columns=(15, 16, 17),
-            wrap_columns=(8, 9, 20),
+            wrap_columns=(8, 9, 20, 24, 25),
         )
 
     def _write_companies(
@@ -508,6 +816,8 @@ class ExcelExporter:
         worksheet: Worksheet,
         boards: Iterable[Any],
         relevant_count: Mapping[int, int],
+        *,
+        include_pending: bool = False,
     ) -> None:
         rows = [
             [
@@ -524,6 +834,9 @@ class ExcelExporter:
                 int(relevant_count.get(board.id, 0)),
             ]
             for board in sorted(boards, key=lambda item: item.id or 0)
+            if include_pending
+            or _coerce_board_status(board.board_status)
+            is not BoardStatus.PENDING_VALIDATION
         ]
         self._write_sheet(
             worksheet,
@@ -623,7 +936,14 @@ class ExcelExporter:
             company = self._company_name(board) if board is not None else ""
             platform = board.ats_platform if board is not None else ""
 
-            if not (job.description or "").strip():
+            is_lazy_list_only = (
+                (job.extraction_method or "").strip().lower() == "lazy_list_only"
+                or (
+                    platform.lower() in {"smartrecruiters", "rippling"}
+                    and not self._is_relevant(job)
+                )
+            )
+            if not (job.description or "").strip() and not is_lazy_list_only:
                 add(
                     [
                         company,
@@ -750,12 +1070,13 @@ def _coerce_board_status(value: BoardStatus | str | None) -> BoardStatus | None:
 def export_workbook(
     database: Database,
     *,
-    profile: SearchProfile | None = None,
+    profile: SearchProfile | UserProfileConfig | None = None,
     output_path: str | Path | None = None,
     minimum_category: MatchCategory | str = MatchCategory.POSSIBLE_MATCH,
     output_dir: str | Path = "output",
     filename_pattern: str = DEFAULT_FILENAME_PATTERN,
     platforms: Iterable[str] | None = None,
+    include_pending_boards: bool = False,
 ) -> Path:
     """Convenience wrapper around :class:`ExcelExporter`."""
 
@@ -764,9 +1085,13 @@ def export_workbook(
         minimum_category=minimum_category,
         output_dir=output_dir,
         filename_pattern=filename_pattern,
+        include_pending_boards=include_pending_boards,
     )
     return exporter.export(
-        profile=profile, output_path=output_path, platforms=platforms
+        profile=profile,
+        output_path=output_path,
+        platforms=platforms,
+        include_pending_boards=include_pending_boards,
     )
 
 

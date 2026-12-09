@@ -238,7 +238,7 @@ def test_each_sheet_has_the_exact_required_headers(
     worksheet = workbook[sheet_name]
     assert header_values(worksheet) == expected_headers
     assert len(expected_headers) == {
-        RELEVANT_JOBS_SHEET: 20,
+        RELEVANT_JOBS_SHEET: 25,
         COMPANIES_DISCOVERED_SHEET: 11,
         SEARCH_LOG_SHEET: 13,
         EXTRACTION_ISSUES_SHEET: 8,
@@ -487,5 +487,169 @@ def test_extraction_issues_excludes_unchecked_non_relevant_jobs(tmp_path) -> Non
             workbook[COMPANIES_DISCOVERED_SHEET].iter_rows(min_row=2, values_only=True)
         )
         assert company_rows[0][0] == "acme"
+    finally:
+        db.close()
+
+
+def test_export_excludes_pending_boards_dedupes_cross_ats_and_writes_track(tmp_path) -> None:
+    db = Database(tmp_path / "bloat.db")
+    try:
+        lever_id = make_board(db, "acme", platform="lever", company_name="Acme Labs")
+        gh_id = make_board(db, "acme-gh", platform="greenhouse", company_name="Acme Labs")
+        make_board(db, "pending-co", platform="ashby", status=BoardStatus.PENDING_VALIDATION, company_name="Pending Co")
+
+        add_job(
+            db,
+            lever_id,
+            "l1",
+            title="Backend Developer Intern",
+            description="Build APIs in Python and FastAPI.",
+            locations=["Bengaluru, India"],
+            score=0.92,
+            reason="[Track: Backend Developer Intern] Strong match: title matched",
+        )
+        # Cross-ATS mirror of the same posting should be deduplicated cleanly.
+        add_job(
+            db,
+            gh_id,
+            "g1",
+            title="Backend Developer Intern",
+            description="Build APIs in Python and FastAPI.",
+            locations=["Bengaluru, India"],
+            score=0.80,
+            reason="[Track: Backend Developer Intern] Strong match: mirror",
+        )
+
+        exporter = ExcelExporter(db, minimum_category=MatchCategory.POSSIBLE_MATCH)
+        path = exporter.export(profile=PROFILE, output_path=tmp_path / "deduped.xlsx")
+        wb = load_workbook(path)
+
+        rel_rows = list(wb[RELEVANT_JOBS_SHEET].iter_rows(min_row=2, values_only=True))
+        assert len(rel_rows) == 1
+        assert rel_rows[0][20] == "Backend Developer Intern"
+        assert rel_rows[0][7]  # Job Summary populated
+        assert "Python" in rel_rows[0][9]  # Required Skills populated
+
+        comp_names = [r[0] for r in wb[COMPANIES_DISCOVERED_SHEET].iter_rows(min_row=2, values_only=True)]
+        assert "Pending Co" not in comp_names
+
+        with_pending = exporter.export(
+            profile=PROFILE,
+            output_path=tmp_path / "with-pending.xlsx",
+            include_pending_boards=True,
+        )
+        wb_pending = load_workbook(with_pending)
+        comp_names_pending = [
+            r[0] for r in wb_pending[COMPANIES_DISCOVERED_SHEET].iter_rows(min_row=2, values_only=True)
+        ]
+        assert "Pending Co" in comp_names_pending
+    finally:
+        db.close()
+
+
+def test_export_v3_columns_delta_filter_ignored_urls_and_lazy_issues(tmp_path) -> None:
+    from datetime import timedelta
+    from openhire.models import utc_now
+
+    db = Database(tmp_path / "v3export.db")
+    try:
+        sr_id = make_board(db, "sr-co", platform="smartrecruiters", company_name="SR Co")
+        ashby_id = make_board(db, "ash-co", platform="ashby", company_name="Ash Co")
+
+        now = utc_now()
+        applied_url = "https://jobs.ashbyhq.com/ash-co/applied-1"
+        fresh_job = db.upsert_job(
+            NormalizedJob(
+                company_board_id=ashby_id,
+                external_job_id="fresh-1",
+                job_title="Backend Developer Intern",
+                description="Build Python FastAPI APIs.",
+                locations=["Bengaluru, India"],
+                job_posting_url="https://jobs.ashbyhq.com/ash-co/fresh-1",
+                application_url="https://jobs.ashbyhq.com/ash-co/fresh-1/application",
+                date_posted=now - timedelta(days=3),
+                match_score=0.90,
+                match_category=MatchCategory.STRONG_MATCH,
+                match_reason="[Track: Backend Intern] Strong match [LLM strong_yes: Clear fit.]",
+                raw_data={
+                    "compensation": {"compensationTierSummary": "INR 10 - 15 LPA"},
+                    "_openhire_llm_judge": {"verdict": "strong_yes", "reason": "Clear fit."},
+                },
+            ),
+            seen_at=now - timedelta(days=2),
+        )
+        # Update first_discovered_at cleanly for fresh vs old test
+        db.upsert_job(
+            NormalizedJob(
+                company_board_id=ashby_id,
+                external_job_id="applied-1",
+                job_title="Backend Engineer Intern",
+                description="Python SQL.",
+                locations=["Bengaluru, India"],
+                job_posting_url=applied_url,
+                application_url=applied_url + "/application",
+                match_score=0.88,
+                match_category=MatchCategory.STRONG_MATCH,
+                match_reason="Strong match",
+            ),
+            seen_at=now,
+        )
+        old_id = db.upsert_job(
+            NormalizedJob(
+                company_board_id=ashby_id,
+                external_job_id="old-1",
+                job_title="Python Developer Intern",
+                description="Python SQL.",
+                locations=["Bengaluru, India"],
+                job_posting_url="https://jobs.ashbyhq.com/ash-co/old-1",
+                date_posted=now - timedelta(days=30),
+                match_score=0.84,
+                match_category=MatchCategory.STRONG_MATCH,
+                match_reason="Strong match",
+            ),
+            seen_at=now - timedelta(days=20),
+        )
+        # Backdate first_discovered_at explicitly for old-1
+        db.conn.execute(
+            "UPDATE jobs SET first_discovered_at = ? WHERE id = ?",
+            ((now - timedelta(days=20)).isoformat(), old_id),
+        )
+        db.conn.commit()
+
+        # Non-relevant SmartRecruiters lazy_list_only item should NOT pollute Extraction Issues.
+        db.upsert_job(
+            NormalizedJob(
+                company_board_id=sr_id,
+                external_job_id="sr-lazy",
+                job_title="US Marketing Role",
+                description=None,
+                locations=["Austin, TX"],
+                job_posting_url="https://jobs.smartrecruiters.com/sr-co/sr-lazy",
+                extraction_method="lazy_list_only",
+                match_score=0.0,
+                match_category=MatchCategory.NOT_RELEVANT,
+                match_reason="Not relevant",
+            )
+        )
+
+        exporter = ExcelExporter(db, minimum_category=MatchCategory.POSSIBLE_MATCH)
+        path = exporter.export(
+            profile=PROFILE,
+            output_path=tmp_path / "v3.xlsx",
+            only_new=True,
+            since_days=7,
+            ignored_urls={applied_url},
+        )
+        wb = load_workbook(path)
+        rel_rows = list(wb[RELEVANT_JOBS_SHEET].iter_rows(min_row=2, values_only=True))
+        assert [r[3] for r in rel_rows] == ["Backend Developer Intern"]
+        assert rel_rows[0][21] >= 2  # Posted Age (Days)
+        assert rel_rows[0][22] == "Yes"  # Is New (<=7d)
+        assert rel_rows[0][23] == "INR 10 - 15 LPA"  # Compensation
+        assert "strong_yes" in str(rel_rows[0][24])  # LLM Verdict
+
+        issues_rows = list(wb[EXTRACTION_ISSUES_SHEET].iter_rows(min_row=2, values_only=True))
+        assert not any(r[3] == "https://jobs.smartrecruiters.com/sr-co/sr-lazy" for r in issues_rows)
+        assert fresh_job > 0
     finally:
         db.close()

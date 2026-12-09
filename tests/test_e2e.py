@@ -109,6 +109,7 @@ def _settings(output_dir: Path) -> dict:
             "output_dir": str(output_dir),
             "filename_pattern": "OpenHire_{role}_{location}_{date}.xlsx",
         },
+        "llm_judge": {"enabled": False},
     }
 
 
@@ -157,6 +158,9 @@ def _register_fixtures() -> None:
         return_value=httpx.Response(200, json=_json("greenhouse_jobs.json"))
     )
     respx.get(ASHBY_API).mock(
+        return_value=httpx.Response(200, json=_json("ashby_jobs.json"))
+    )
+    respx.get(f"{ASHBY_API}?includeCompensation=true").mock(
         return_value=httpx.Response(200, json=_json("ashby_jobs.json"))
     )
 

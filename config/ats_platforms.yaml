@@ -1,8 +1,8 @@
-# Supported ATS platforms for V1.
-# V1 implements Lever, Greenhouse, and Ashby only. Workday is deferred.
-# Endpoints below are public, documented interfaces described in masterplan.md.
+# Supported ATS platforms for OpenHire Discovery.
+# All enabled endpoints below have been verified via live unauthenticated JSON probes
+# per masterplan.md Section 6.4. Workday remains deferred.
 
-version: 1
+version: 2
 
 platforms:
   lever:
@@ -42,16 +42,119 @@ platforms:
     board_hosts:
       - jobs.ashbyhq.com
     board_url_template: "https://jobs.ashbyhq.com/{board_identifier}"
-    jobs_api_url_template: "https://api.ashbyhq.com/posting-api/job-board/{board_identifier}"
+    jobs_api_url_template: "https://api.ashbyhq.com/posting-api/job-board/{board_identifier}?includeCompensation=true"
     supports_job_api: true
     supports_application_url: true
     application_url_fields:
       - applyUrl
     notes: "Ashby exposes jobUrl and applyUrl separately. Missing optional fields must be handled."
 
-# Deferred / later platforms are intentionally not enabled.
+  workable:
+    enabled: true
+    priority: 4
+    display_name: Workable
+    board_hosts:
+      - apply.workable.com
+    board_url_template: "https://apply.workable.com/{board_identifier}"
+    jobs_api_url_template: "https://apply.workable.com/api/v1/widget/accounts/{board_identifier}?details=true"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - application_url
+    notes: "Workable public widget endpoint exposes full HTML descriptions, url, and application_url."
+
+  smartrecruiters:
+    enabled: true
+    priority: 5
+    display_name: SmartRecruiters
+    case_sensitive: true
+    board_hosts:
+      - jobs.smartrecruiters.com
+    board_url_template: "https://jobs.smartrecruiters.com/{board_identifier}"
+    jobs_api_url_template: "https://api.smartrecruiters.com/v1/companies/{board_identifier}/postings?limit=100&offset=0"
+    job_detail_api_url_template: "https://api.smartrecruiters.com/v1/companies/{board_identifier}/postings/{job_id}"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - applyUrl
+    notes: "Preserves case-sensitive company identifiers and lazily fetches /postings/{id} for priority regions or small boards (<=25 jobs)."
+
+  rippling:
+    enabled: true
+    priority: 6
+    display_name: Rippling
+    board_hosts:
+      - ats.rippling.com
+    board_url_template: "https://ats.rippling.com/{board_identifier}/jobs"
+    jobs_api_url_template: "https://ats.rippling.com/api/v2/board/{board_identifier}/jobs?page=0"
+    job_detail_api_url_template: "https://api.rippling.com/platform/api/ats/v2/board/{board_identifier}/jobs/{job_id}"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - url
+    application_url_type: same_page
+    notes: "Paginates v2 list endpoint and lazily fetches platform v2 detail payloads for priority regions or small boards (<=25 jobs)."
+
+  recruitee:
+    enabled: true
+    priority: 7
+    display_name: Recruitee
+    board_hosts:
+      - "*.recruitee.com"
+    board_url_template: "https://{board_identifier}.recruitee.com"
+    jobs_api_url_template: "https://{board_identifier}.recruitee.com/api/offers/"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - careers_apply_url
+    notes: "Recruitee exposes public offers JSON with careers_url and careers_apply_url."
+
+  zohorecruit:
+    enabled: true
+    priority: 8
+    display_name: Zoho Recruit
+    board_hosts:
+      - "*.zohorecruit.in"
+      - "*.zohorecruit.com"
+    board_url_template: "https://{board_identifier}.zohorecruit.in/jobs/Careers"
+    jobs_api_url_template: "https://{board_identifier}.zohorecruit.in/jobs/Careers"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - id
+    application_url_type: same_page
+    notes: "Zoho Recruit embeds full job JSON inside input#jobs on public /jobs/Careers HTML pages (.in and .com)."
+
+  keka:
+    enabled: true
+    priority: 9
+    display_name: Keka
+    board_hosts:
+      - "*.keka.com"
+    board_url_template: "https://{board_identifier}.keka.com/careers"
+    jobs_api_url_template: "https://{board_identifier}.keka.com/careers/api/embedjobs/default/active/{company_uuid}"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - id
+    notes: "Keka discovers company_uuid from /careers HTML or falls back to /careers/api/jobs/default/active."
+
+  startup_jobs:
+    enabled: true
+    priority: 10
+    display_name: Startup Jobs RSS
+    board_hosts:
+      - startup.jobs
+    board_url_template: "https://startup.jobs/roles/{board_identifier}"
+    jobs_api_url_template: "https://startup.jobs/feeds/jobs?role={board_identifier}"
+    supports_job_api: true
+    supports_application_url: true
+    application_url_fields:
+      - guid
+      - link
+    application_url_type: same_page
+    notes: "Public RSS feed for engineering startup jobs filtered to India/Remote-Global. (Sarthzk/internship-tracker skipped due to All-rights-reserved license.)"
+
+# Deferred / later platforms remain disabled until API-first feasibility is verified.
 deferred_platforms:
-  - smartrecruiters
-  - workable
-  - recruitee
   - workday

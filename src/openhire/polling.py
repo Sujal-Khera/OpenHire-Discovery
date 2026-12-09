@@ -22,11 +22,35 @@ import httpx
 
 from .ats import ADAPTER_CLASSES, BaseATSAdapter
 from .database import Database
-from .models import BoardStatus, CompanyBoard, NormalizedJob, SearchRun, utc_now
+from .matching import _evaluate_location
+from .models import (
+    BoardStatus,
+    CompanyBoard,
+    NormalizedJob,
+    SearchProfile,
+    SearchRun,
+    utc_now,
+)
 
 UTC = timezone.utc
 
 DEFAULT_USER_AGENT = "OpenHireDiscovery/0.1 (+https://github.com/openhire-discovery)"
+DEFAULT_PRIORITY_REGIONS: tuple[str, ...] = (
+    "India",
+    "Bengaluru",
+    "Bangalore",
+    "Hyderabad",
+    "Pune",
+    "Chennai",
+    "Gurugram",
+    "Gurgaon",
+    "Noida",
+    "Mumbai",
+    "Kolkata",
+    "APAC",
+    "Remote India",
+    "Remote Global",
+)
 
 
 def _float_option(
@@ -71,13 +95,14 @@ class BoardPollResult:
     started_at: datetime | None = None
     completed_at: datetime | None = None
     next_poll_at: datetime | None = None
+    poll_tier: str | None = None
 
     @property
     def succeeded(self) -> bool:
         return self.error is None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "board_id": self.board_id,
             "ats_platform": self.ats_platform,
             "board_identifier": self.board_identifier,
@@ -99,6 +124,9 @@ class BoardPollResult:
             if self.next_poll_at is not None
             else None,
         }
+        if self.poll_tier is not None:
+            payload["poll_tier"] = self.poll_tier
+        return payload
 
 
 @dataclass
@@ -142,8 +170,17 @@ class PollRunReport:
     def unobserved_jobs(self) -> int:
         return sum(result.unobserved_jobs for result in self.results)
 
+    @property
+    def tier_counts(self) -> dict[str, int]:
+        counts = Counter(
+            result.poll_tier
+            for result in self.results
+            if result.poll_tier is not None
+        )
+        return dict(counts)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "started_at": self.started_at.isoformat(),
             "completed_at": self.completed_at.isoformat(),
             "search_run_id": self.search_run_id,
@@ -157,6 +194,9 @@ class PollRunReport:
             "unobserved_jobs": self.unobserved_jobs,
             "results": [result.to_dict() for result in self.results],
         }
+        if self.tier_counts:
+            payload["tier_counts"] = self.tier_counts
+        return payload
 
 
 class PollingEngine:
@@ -180,10 +220,12 @@ class PollingEngine:
         max_boards_per_run: int | None = None,
         active_interval_hours: float | None = None,
         normal_interval_hours: float | None = None,
+        non_priority_interval_hours: float | None = None,
         empty_interval_hours: float | None = None,
         failure_backoff_base_hours: float | None = None,
         failure_backoff_max_hours: float | None = None,
         failure_jitter_hours: float = 0.0,
+        priority_regions: Iterable[str] | None = None,
     ) -> None:
         self.database = database
         self.settings: dict[str, Any] = dict(settings or {})
@@ -257,11 +299,34 @@ class PollingEngine:
             "normal_interval_hours",
             24.0,
         )
+        self.non_priority_interval_hours = _float_option(
+            non_priority_interval_hours,
+            polling_settings,
+            "non_priority_interval_hours",
+            168.0,
+        )
         self.empty_interval_hours = _float_option(
             empty_interval_hours,
             polling_settings,
             "empty_interval_hours",
             60.0,
+        )
+        configured_regions = (
+            list(priority_regions)
+            if priority_regions is not None
+            else polling_settings.get("priority_regions")
+        )
+        if isinstance(configured_regions, list) and configured_regions:
+            self.priority_regions = tuple(
+                str(region).strip()
+                for region in configured_regions
+                if isinstance(region, str) and region.strip()
+            )
+        else:
+            self.priority_regions = DEFAULT_PRIORITY_REGIONS
+        self._priority_profile = SearchProfile(
+            role="priority_region",
+            locations=list(self.priority_regions),
         )
         self.failure_backoff_base_hours = _float_option(
             failure_backoff_base_hours,
@@ -287,6 +352,7 @@ class PollingEngine:
                     jitter=self.jitter,
                     user_agent=self.user_agent,
                     follow_redirects=self.follow_redirects,
+                    priority_regions=self.priority_regions,
                 )
                 for platform, adapter_class in ADAPTER_CLASSES.items()
             }
@@ -529,9 +595,22 @@ class PollingEngine:
             )
             unobserved_jobs += 1
 
+        if board_status is BoardStatus.EMPTY:
+            poll_tier = "empty"
+            has_priority_region: bool | None = None
+        else:
+            has_priority_region = self._board_has_priority_region(fetched.jobs)
+            poll_tier = "target_region" if has_priority_region else "other_region"
+
+        updated_metadata = dict(board.metadata)
+        if fetched.metadata:
+            updated_metadata.update(fetched.metadata)
+        updated_metadata["poll_tier"] = poll_tier
+
         next_poll_at = self._success_schedule(
             board_status,
             new_jobs=new_jobs,
+            has_priority_region=has_priority_region,
             observed_at=observed_at,
         )
         self.database.update_board_polling_state(
@@ -542,6 +621,7 @@ class PollingEngine:
             else None,
             last_polled_at=observed_at,
             next_poll_at=next_poll_at,
+            metadata=updated_metadata,
             reset_failures=True,
         )
 
@@ -559,6 +639,7 @@ class PollingEngine:
             started_at=observed_at,
             completed_at=utc_now(),
             next_poll_at=next_poll_at,
+            poll_tier=poll_tier,
         )
 
     def _record_failure(
@@ -597,6 +678,18 @@ class PollingEngine:
             next_poll_at=next_poll_at,
         )
 
+    def _board_has_priority_region(
+        self, jobs: Iterable[NormalizedJob]
+    ) -> bool:
+        """Return True if at least one observed job matches ``priority_regions``."""
+
+        if not self.priority_regions:
+            return True
+        for job in jobs:
+            if _evaluate_location(job, self._priority_profile).matched:
+                return True
+        return False
+
     # ------------------------------------------------------------------
     # Scheduling
     # ------------------------------------------------------------------
@@ -606,10 +699,13 @@ class PollingEngine:
         status: BoardStatus,
         *,
         new_jobs: int,
+        has_priority_region: bool | None = None,
         observed_at: datetime,
     ) -> datetime:
         if status is BoardStatus.EMPTY:
             hours = self.empty_interval_hours
+        elif has_priority_region is False:
+            hours = self.non_priority_interval_hours
         elif new_jobs > 0:
             hours = self.active_interval_hours
         else:
@@ -719,7 +815,9 @@ class PollingEngine:
         state.pop("first_unobserved_at", None)
         raw_data["_openhire_poll"] = state
 
-        return job.model_copy(update={"raw_data": raw_data})
+        return job.model_copy(
+            update={"raw_data": raw_data, "job_status": "active"}
+        )
 
     # ------------------------------------------------------------------
     # Search-run history
@@ -766,6 +864,7 @@ class PollingEngine:
                     "unchanged_jobs": report.unchanged_jobs,
                     "unobserved_jobs": report.unobserved_jobs,
                     "boards_by_platform": dict(platform_counts),
+                    "tier_counts": report.tier_counts,
                     "status_counts": dict(status_counts),
                     "failures": failures,
                     "results": [result.to_dict() for result in report.results],

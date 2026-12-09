@@ -12,6 +12,8 @@ from .base import (
     as_str,
     as_str_list,
     dedupe_strings,
+    extract_job_skills,
+    extract_job_summary,
     html_to_text,
     normalize_title,
     parse_iso_datetime,
@@ -25,7 +27,7 @@ class AshbyAdapter(BaseATSAdapter):
     display_name = "Ashby"
     board_url_template = "https://jobs.ashbyhq.com/{identifier}"
     jobs_api_url_template = (
-        "https://api.ashbyhq.com/posting-api/job-board/{identifier}"
+        "https://api.ashbyhq.com/posting-api/job-board/{identifier}?includeCompensation=true"
     )
 
     def _extract_raw_jobs(self, payload: Any) -> list[dict[str, Any]]:
@@ -68,7 +70,9 @@ class AshbyAdapter(BaseATSAdapter):
             job_title=title,
             normalized_title=normalize_title(title),
             description=description,
+            summary=extract_job_summary(description, title=title),
             locations=locations,
+            skills=extract_job_skills(title, description),
             employment_type=as_str(raw_job.get("employmentType")),
             work_mode=as_str(raw_job.get("workplaceType")),
             job_posting_url=job_url,

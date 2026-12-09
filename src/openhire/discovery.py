@@ -41,15 +41,49 @@ ATS_HOSTS: dict[str, str] = {
     "boards.greenhouse.io": "greenhouse",
     "job-boards.greenhouse.io": "greenhouse",
     "jobs.ashbyhq.com": "ashby",
+    "apply.workable.com": "workable",
+    "jobs.smartrecruiters.com": "smartrecruiters",
+    "ats.rippling.com": "rippling",
 }
 
-SUPPORTED_PLATFORMS: tuple[str, ...] = ("lever", "greenhouse", "ashby")
+SUPPORTED_PLATFORMS: tuple[str, ...] = (
+    "lever",
+    "greenhouse",
+    "ashby",
+    "workable",
+    "smartrecruiters",
+    "rippling",
+    "recruitee",
+    "zohorecruit",
+    "keka",
+    "startup_jobs",
+)
+OPT_IN_PLATFORMS: frozenset[str] = frozenset({"startup_jobs"})
+DEFAULT_PLATFORMS: tuple[str, ...] = tuple(
+    p for p in SUPPORTED_PLATFORMS if p not in OPT_IN_PLATFORMS
+)
+
+CASE_SENSITIVE_PLATFORMS: frozenset[str] = frozenset({"smartrecruiters"})
+
+
+def is_case_sensitive_platform(platform: str | None) -> bool:
+    """Return True when a platform requires preserving board identifier casing."""
+
+    return (platform or "").strip().lower() in CASE_SENSITIVE_PLATFORMS
+
 
 COMMON_CRAWL_URL_PATTERNS: tuple[str, ...] = (
     "jobs.lever.co/*",
     "boards.greenhouse.io/*",
     "job-boards.greenhouse.io/*",
     "jobs.ashbyhq.com/*",
+    "apply.workable.com/*",
+    "jobs.smartrecruiters.com/*",
+    "ats.rippling.com/*",
+    "*.recruitee.com/*",
+    "*.zohorecruit.in/*",
+    "*.zohorecruit.com/*",
+    "*.keka.com/careers*",
 )
 
 _CAREER_PATH_WORDS = {
@@ -186,6 +220,21 @@ def _canonical_board_url(platform: str, host: str, identifier: str) -> str:
         return f"https://{host}/{encoded}"
     if platform == "ashby":
         return f"https://jobs.ashbyhq.com/{encoded}"
+    if platform == "workable":
+        return f"https://apply.workable.com/{encoded}"
+    if platform == "smartrecruiters":
+        return f"https://jobs.smartrecruiters.com/{encoded}"
+    if platform == "rippling":
+        return f"https://ats.rippling.com/{encoded}/jobs"
+    if platform == "recruitee":
+        return f"https://{encoded}.recruitee.com"
+    if platform == "zohorecruit":
+        domain = "zohorecruit.com" if host.endswith(".zohorecruit.com") else "zohorecruit.in"
+        return f"https://{encoded}.{domain}/jobs/Careers"
+    if platform == "keka":
+        return f"https://{encoded}.keka.com/careers"
+    if platform == "startup_jobs":
+        return f"https://startup.jobs/roles/{encoded}"
     return f"https://{host}/{encoded}"
 
 
@@ -258,6 +307,287 @@ def classify_candidate_url(url: str) -> UrlInfo:
 
     query = parse_qs(parts.query, keep_blank_values=True)
     platform = ATS_HOSTS.get(host)
+
+    if platform is None and host in {"recruitee.com", "www.recruitee.com"}:
+        return UrlInfo(
+            original_url=original,
+            normalized_url=f"{scheme}://{parts.netloc}/",
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform="recruitee",
+            reason="Recruitee root has no company subdomain",
+        )
+
+    if platform is None and host.endswith(".recruitee.com"):
+        subdomain = host.removesuffix(".recruitee.com")
+        if (
+            not subdomain
+            or "." in subdomain
+            or subdomain
+            in {
+                "www",
+                "api",
+                "app",
+                "help",
+                "blog",
+                "careers",
+                "docs",
+                "support",
+                "status",
+                "mail",
+                "cdn",
+                "assets",
+            }
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform="recruitee",
+                reason="Non-company Recruitee subdomain",
+            )
+        identifier = _clean_identifier(subdomain)
+        if identifier is None:
+            return _invalid(original, "Invalid Recruitee board subdomain")
+        board_url = _canonical_board_url("recruitee", host, identifier)
+        if not segments or (
+            len(segments) == 1
+            and segments[0].lower() in {"o", "offers", "jobs", "en"}
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="recruitee",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if (
+            len(segments) >= 2
+            and segments[0].lower() in {"o", "offers", "jobs"}
+            and segments[1].strip()
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.INDIVIDUAL_JOB,
+                ats_platform="recruitee",
+                board_identifier=identifier,
+                board_url=board_url,
+                job_identifier=segments[1].strip(),
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform="recruitee",
+            board_identifier=identifier,
+            board_url=board_url,
+            reason="Unsupported Recruitee path structure",
+        )
+
+    if platform is None and (
+        host in {"zohorecruit.in", "www.zohorecruit.in", "zohorecruit.com", "www.zohorecruit.com"}
+        or host.endswith(".zohorecruit.in")
+        or host.endswith(".zohorecruit.com")
+    ):
+        suffix = ".zohorecruit.com" if host.endswith(".zohorecruit.com") else ".zohorecruit.in"
+        if host in {"zohorecruit.in", "www.zohorecruit.in", "zohorecruit.com", "www.zohorecruit.com"}:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=f"{scheme}://{parts.netloc}/",
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform="zohorecruit",
+                reason="Zoho Recruit root has no company subdomain",
+            )
+        subdomain = host.removesuffix(suffix)
+        if (
+            not subdomain
+            or "." in subdomain
+            or subdomain
+            in {
+                "www",
+                "api",
+                "app",
+                "help",
+                "blog",
+                "docs",
+                "support",
+                "status",
+                "mail",
+                "cdn",
+                "assets",
+                "recruit",
+                "accounts",
+            }
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform="zohorecruit",
+                reason="Non-company Zoho Recruit subdomain",
+            )
+        identifier = _clean_identifier(subdomain)
+        if identifier is None:
+            return _invalid(original, "Invalid Zoho Recruit board subdomain")
+        board_url = _canonical_board_url("zohorecruit", host, identifier)
+        lowered = [segment.lower() for segment in segments]
+        if (
+            not lowered
+            or lowered == ["careers"]
+            or lowered == ["jobs"]
+            or lowered == ["jobs", "careers"]
+            or lowered == ["recruit", "portal.na"]
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="zohorecruit",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if len(lowered) >= 3 and lowered[:2] == ["jobs", "careers"] and segments[2].strip():
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.INDIVIDUAL_JOB,
+                ats_platform="zohorecruit",
+                board_identifier=identifier,
+                board_url=board_url,
+                job_identifier=segments[2].strip(),
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform="zohorecruit",
+            board_identifier=identifier,
+            board_url=board_url,
+            reason="Unsupported Zoho Recruit path structure",
+        )
+
+    if platform is None and host in {"startup.jobs", "www.startup.jobs"}:
+        role_param = query.get("role", [None])[0]
+        if segments[:2] == ["feeds", "jobs"] and isinstance(role_param, str) and role_param.strip():
+            identifier = _clean_identifier(role_param.strip())
+            if identifier is None:
+                return _invalid(original, "Invalid startup.jobs feed role")
+            board_url = _canonical_board_url("startup_jobs", host, identifier)
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="startup_jobs",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if len(segments) >= 2 and segments[0].lower() == "roles" and segments[1].strip():
+            identifier = _clean_identifier(segments[1].strip())
+            if identifier is None:
+                return _invalid(original, "Invalid startup.jobs role board")
+            board_url = _canonical_board_url("startup_jobs", host, identifier)
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="startup_jobs",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=original.split("#", 1)[0],
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform="startup_jobs",
+            reason="Unsupported startup.jobs URL path",
+        )
+
+    if platform is None and (host in {"keka.com", "www.keka.com"} or host.endswith(".keka.com")):
+        if host in {"keka.com", "www.keka.com"}:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=f"{scheme}://{parts.netloc}/",
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform="keka",
+                reason="Keka root has no company subdomain",
+            )
+        subdomain = host.removesuffix(".keka.com")
+        if (
+            not subdomain
+            or "." in subdomain
+            or subdomain
+            in {
+                "www",
+                "api",
+                "app",
+                "help",
+                "blog",
+                "docs",
+                "support",
+                "status",
+                "mail",
+                "cdn",
+                "assets",
+                "hr",
+                "csdemo",
+                "login",
+            }
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform="keka",
+                reason="Non-company Keka subdomain",
+            )
+        identifier = _clean_identifier(subdomain)
+        if identifier is None:
+            return _invalid(original, "Invalid Keka board subdomain")
+        board_url = _canonical_board_url("keka", host, identifier)
+        lowered = [segment.lower() for segment in segments]
+        if lowered == ["careers"]:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="keka",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if (
+            len(lowered) >= 3
+            and lowered[0] == "careers"
+            and lowered[1] in {"jobdetails", "applyjob"}
+            and segments[2].strip()
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.INDIVIDUAL_JOB,
+                ats_platform="keka",
+                board_identifier=identifier,
+                board_url=board_url,
+                job_identifier=segments[2].strip(),
+            )
+        if len(lowered) >= 2 and lowered[:2] == ["careers", "api"]:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform="keka",
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform="keka",
+            board_identifier=identifier,
+            board_url=board_url,
+            reason="Unsupported Keka path structure",
+        )
 
     if platform is None:
         lowered_segments = {segment.lower() for segment in segments}
@@ -451,6 +781,158 @@ def classify_candidate_url(url: str) -> UrlInfo:
             reason="Unsupported Greenhouse path structure",
         )
 
+    if platform == "workable":
+        first = segments[0].lower()
+        if first in {"j", "api", "accounts", "embed", "careers", "events"}:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform=platform,
+                reason="Workable URL has no company-board identifier",
+            )
+        identifier = _clean_identifier(segments[0])
+        if identifier is None:
+            return _invalid(original, "Invalid Workable board identifier")
+        board_url = _canonical_board_url(platform, host, identifier)
+        if len(segments) == 1 or (
+            len(segments) == 2 and segments[1].lower() == "jobs"
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if (
+            len(segments) >= 3
+            and segments[1].lower() in {"j", "jobs"}
+            and segments[2].strip()
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.INDIVIDUAL_JOB,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+                job_identifier=segments[2].strip(),
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform=platform,
+            board_identifier=identifier,
+            board_url=board_url,
+            reason="Unsupported Workable path structure",
+        )
+
+    if platform == "smartrecruiters":
+        first = segments[0].lower()
+        if first in {
+            "ni",
+            "oneclick-ui",
+            "external-referrals",
+            "api",
+            "embed",
+            "careers",
+        }:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform=platform,
+                reason="SmartRecruiters URL has no company-board identifier",
+            )
+        # SmartRecruiters identifiers can be case-sensitive; preserve segments[0] casing.
+        identifier = _clean_identifier(segments[0])
+        if identifier is None:
+            return _invalid(original, "Invalid SmartRecruiters board identifier")
+        board_url = _canonical_board_url(platform, host, identifier)
+        if len(segments) == 1 or (
+            len(segments) == 2 and segments[1].lower() == "postings"
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        job_identifier = segments[1].strip() or None
+        if job_identifier is None:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+                reason="SmartRecruiters path has no job identifier",
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.INDIVIDUAL_JOB,
+            ats_platform=platform,
+            board_identifier=identifier,
+            board_url=board_url,
+            job_identifier=job_identifier,
+        )
+
+    if platform == "rippling":
+        first = segments[0].lower()
+        if first in {"api", "embed", "apply"}:
+            return UrlInfo(
+                original_url=original,
+                normalized_url=original.split("#", 1)[0],
+                classification=CandidateClassification.UNSUPPORTED,
+                ats_platform=platform,
+                reason="Rippling URL has no company-board identifier",
+            )
+        identifier = _clean_identifier(segments[0])
+        if identifier is None:
+            return _invalid(original, "Invalid Rippling board identifier")
+        board_url = _canonical_board_url(platform, host, identifier)
+        if len(segments) == 1 or (
+            len(segments) == 2 and segments[1].lower() == "jobs"
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.COMPANY_BOARD,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+            )
+        if (
+            len(segments) >= 3
+            and segments[1].lower() == "jobs"
+            and segments[2].strip()
+        ):
+            return UrlInfo(
+                original_url=original,
+                normalized_url=board_url,
+                classification=CandidateClassification.INDIVIDUAL_JOB,
+                ats_platform=platform,
+                board_identifier=identifier,
+                board_url=board_url,
+                job_identifier=segments[2].strip(),
+            )
+        return UrlInfo(
+            original_url=original,
+            normalized_url=board_url,
+            classification=CandidateClassification.UNSUPPORTED,
+            ats_platform=platform,
+            board_identifier=identifier,
+            board_url=board_url,
+            reason="Unsupported Rippling path structure",
+        )
+
     # Ashby
     identifier = _clean_identifier(segments[0])
     if identifier is None:
@@ -574,7 +1056,14 @@ def deduplicate_candidates(candidates: Iterable[CandidateBoard]) -> list[Candida
 
     grouped: dict[tuple[str, str], list[tuple[int, CandidateBoard]]] = {}
     for index, candidate in enumerate(candidates):
-        key = (candidate.ats_platform.strip().lower(), candidate.board_identifier)
+        platform_norm = candidate.ats_platform.strip().lower()
+        ident_clean = candidate.board_identifier.strip()
+        key = (
+            platform_norm,
+            ident_clean
+            if is_case_sensitive_platform(platform_norm)
+            else ident_clean.lower(),
+        )
         grouped.setdefault(key, []).append((index, candidate))
 
     deduplicated: list[CandidateBoard] = []
@@ -623,9 +1112,32 @@ def deduplicate_candidates(candidates: Iterable[CandidateBoard]) -> list[Candida
             min(discovered_values, key=_timestamp_key) if discovered_values else None
         )
 
+        if is_case_sensitive_platform(primary.ats_platform):
+            chosen_identifier = primary.board_identifier
+            canonical_url = primary.candidate_url
+        else:
+            chosen_identifier = next(
+                (
+                    candidate.board_identifier
+                    for _, candidate in group
+                    if candidate.board_identifier == candidate.board_identifier.lower()
+                ),
+                primary.board_identifier,
+            )
+            canonical_url = primary.candidate_url
+            if (
+                chosen_identifier != primary.board_identifier
+                and primary.board_identifier in primary.candidate_url
+            ):
+                canonical_url = primary.candidate_url.replace(
+                    primary.board_identifier, chosen_identifier, 1
+                )
+
         deduplicated.append(
             primary.model_copy(
                 update={
+                    "board_identifier": chosen_identifier,
+                    "candidate_url": canonical_url,
                     "metadata": merged_metadata,
                     "discovered_at": earliest_discovered or primary.discovered_at,
                 }
@@ -635,6 +1147,28 @@ def deduplicate_candidates(candidates: Iterable[CandidateBoard]) -> list[Candida
     # Stable order: platform, then board identifier.
     deduplicated.sort(key=lambda item: (item.ats_platform, item.board_identifier.lower()))
     return deduplicated
+
+
+def extract_smartrecruiters_company_identifier(payload: Any) -> str | None:
+    """Return SmartRecruiters' authoritative ``company.identifier`` when exposed."""
+
+    if not isinstance(payload, Mapping):
+        return None
+    content = payload.get("content")
+    if isinstance(content, list):
+        for item in content[:10]:
+            if isinstance(item, Mapping):
+                company = item.get("company")
+                if isinstance(company, Mapping):
+                    ident = company.get("identifier")
+                    if isinstance(ident, str) and ident.strip():
+                        return ident.strip()
+    company = payload.get("company")
+    if isinstance(company, Mapping):
+        ident = company.get("identifier")
+        if isinstance(ident, str) and ident.strip():
+            return ident.strip()
+    return None
 
 
 def extract_company_name_from_payload(payload: Any) -> str | None:
@@ -649,8 +1183,15 @@ def extract_company_name_from_payload(payload: Any) -> str | None:
             return stripped or None
         return None
 
-    def _from_mapping(mapping: Mapping[str, Any]) -> str | None:
-        for key in ("company_name", "companyName", "organizationName", "name"):
+    def _from_mapping(
+        mapping: Mapping[str, Any], *, allow_bare_name: bool = True
+    ) -> str | None:
+        keys = (
+            ("company_name", "companyName", "organizationName", "name")
+            if allow_bare_name
+            else ("company_name", "companyName", "organizationName")
+        )
+        for key in keys:
             value = _clean_str(mapping.get(key))
             if value:
                 return value
@@ -664,22 +1205,23 @@ def extract_company_name_from_payload(payload: Any) -> str | None:
         return None
 
     if isinstance(payload, Mapping):
-        direct = _from_mapping(payload)
+        direct = _from_mapping(payload, allow_bare_name=True)
         if direct:
             return direct
-        jobs = payload.get("jobs")
-        if isinstance(jobs, list):
-            for item in jobs[:10]:
-                if isinstance(item, Mapping):
-                    nested = _from_mapping(item)
-                    if nested:
-                        return nested
+        for list_key in ("jobs", "content", "offers", "items"):
+            items = payload.get(list_key)
+            if isinstance(items, list):
+                for item in items[:10]:
+                    if isinstance(item, Mapping):
+                        nested = _from_mapping(item, allow_bare_name=False)
+                        if nested:
+                            return nested
         return None
 
     if isinstance(payload, list):
         for item in payload[:10]:
             if isinstance(item, Mapping):
-                nested = _from_mapping(item)
+                nested = _from_mapping(item, allow_bare_name=False)
                 if nested:
                     return nested
         return None

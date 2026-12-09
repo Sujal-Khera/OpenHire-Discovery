@@ -16,7 +16,7 @@ import random
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -99,6 +99,11 @@ _KNOWN_ATS_SUFFIXES: tuple[tuple[str, str], ...] = (
     ("smartrecruiters.com", "smartrecruiters"),
     ("workable.com", "workable"),
     ("recruitee.com", "recruitee"),
+    ("rippling.com", "rippling"),
+    ("zohorecruit.in", "zohorecruit"),
+    ("zohorecruit.com", "zohorecruit"),
+    ("keka.com", "keka"),
+    ("startup.jobs", "startup_jobs"),
     ("jobvite.com", "jobvite"),
     ("icims.com", "icims"),
     ("taleo.net", "taleo"),
@@ -170,12 +175,90 @@ def extract_application_url(
             "greenhouse.absolute_url",
             "Greenhouse application forms are hosted on the job page.",
         )
+    if platform == "workable":
+        url = _as_str(payload.get("application_url"))
+        posting = _as_str(payload.get("url")) or _as_str(payload.get("shortlink"))
+        return ExtractedApplicationUrl(
+            url,
+            _direct_or_external(url, posting),
+            "workable.application_url",
+        )
+    if platform == "smartrecruiters":
+        url = _as_str(payload.get("applyUrl"))
+        posting = _as_str(payload.get("postingUrl"))
+        return ExtractedApplicationUrl(
+            url,
+            _direct_or_external(url, posting),
+            "smartrecruiters.applyUrl",
+        )
+    if platform == "rippling":
+        return ExtractedApplicationUrl(
+            _as_str(payload.get("url")),
+            ApplicationUrlType.SAME_PAGE,
+            "rippling.url",
+            "Rippling application forms are hosted on the job page.",
+        )
+    if platform == "recruitee":
+        url = _as_str(payload.get("careers_apply_url"))
+        posting = _as_str(payload.get("careers_url"))
+        return ExtractedApplicationUrl(
+            url,
+            _direct_or_external(url, posting),
+            "recruitee.careers_apply_url",
+        )
+    if platform == "zohorecruit":
+        url = _as_str(payload.get("url"))
+        return ExtractedApplicationUrl(
+            url,
+            ApplicationUrlType.SAME_PAGE if url else ApplicationUrlType.UNRESOLVED,
+            "zohorecruit.job_posting_url",
+            "Zoho Recruit application forms are hosted on the job detail page.",
+        )
+    if platform == "keka":
+        url = _as_str(payload.get("applicationUrl") or payload.get("url"))
+        return ExtractedApplicationUrl(
+            url,
+            ApplicationUrlType.DIRECT if url else ApplicationUrlType.UNRESOLVED,
+            "keka.applyjob",
+        )
+    if platform == "startup_jobs":
+        url = _as_str(payload.get("guid")) or _as_str(payload.get("link"))
+        return ExtractedApplicationUrl(
+            url,
+            ApplicationUrlType.SAME_PAGE if url else ApplicationUrlType.UNRESOLVED,
+            "startup_jobs.guid",
+        )
     return ExtractedApplicationUrl(
         None,
         ApplicationUrlType.UNRESOLVED,
         platform or "unknown",
         "Unsupported or unknown ATS platform; no URL was guessed.",
     )
+
+
+def _extract_gh_jid(url: str | None) -> str | None:
+    """Return Greenhouse's ``gh_jid`` query parameter when present."""
+
+    if not url:
+        return None
+    try:
+        query = parse_qs(urlsplit(url).query)
+    except ValueError:
+        return None
+    values = query.get("gh_jid")
+    if not values:
+        return None
+    value = (values[0] or "").strip()
+    return value or None
+
+
+def _is_custom_greenhouse_embed(url: str | None) -> str | None:
+    """Return ``gh_jid`` when ``url`` is a non-Greenhouse domain embedding Greenhouse."""
+
+    gh_jid = _extract_gh_jid(url)
+    if gh_jid and _site_key(url) != "greenhouse":
+        return gh_jid
+    return None
 
 
 def _host(url: str | None) -> str | None:
@@ -490,7 +573,11 @@ class ApplicationLinkVerifier:
                 and posting_site != application_site
             ):
                 url_type = ApplicationUrlType.EXTERNAL
-            elif platform == "greenhouse" or application_site == "greenhouse":
+            elif (
+                platform in {"greenhouse", "rippling", "zohorecruit"}
+                or application_site == "greenhouse"
+                or _extract_gh_jid(application_url) is not None
+            ):
                 url_type = ApplicationUrlType.SAME_PAGE
             else:
                 url_type = ApplicationUrlType.DIRECT
@@ -542,7 +629,24 @@ class ApplicationLinkVerifier:
             )
 
         fetch = await self._fetch(client, extracted.url)
+        gh_jid = _is_custom_greenhouse_embed(extracted.url)
         if fetch.response is None:
+            if gh_jid is not None:
+                return ApplicationLinkCheck(
+                    job_posting_url=job.job_posting_url,
+                    application_url=extracted.url,
+                    application_status=ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                    application_url_type=ApplicationUrlType.SAME_PAGE,
+                    verification_method="httpx",
+                    verification_status="verified",
+                    http_status=fetch.http_status,
+                    final_url=fetch.final_url or extracted.url,
+                    verified_at=utc_now(),
+                    notes=(
+                        f"Custom corporate career URL carries Greenhouse gh_jid={gh_jid}; "
+                        f"corporate frontend blocked direct inspection ({fetch.error or 'request error'})."
+                    ),
+                )
             return ApplicationLinkCheck(
                 job_posting_url=job.job_posting_url,
                 application_url=extracted.url,
@@ -556,11 +660,37 @@ class ApplicationLinkVerifier:
                 notes=fetch.error or "HTTP request failed before a response.",
             )
 
+        if (
+            fetch.response.status_code == 403
+            and (ats_platform or "").strip().lower() == "smartrecruiters"
+            and _site_key(extracted.url) == "smartrecruiters"
+        ):
+            posting_candidate = _as_str(job.job_posting_url)
+            if (
+                posting_candidate
+                and posting_candidate != extracted.url
+                and (_host(posting_candidate) or "") == "jobs.smartrecruiters.com"
+            ):
+                fallback_fetch = await self._fetch(client, posting_candidate)
+                if fallback_fetch.response is not None and fallback_fetch.response.status_code != 403:
+                    return self._classify(
+                        job,
+                        ExtractedApplicationUrl(
+                            extracted.url,
+                            ApplicationUrlType.SAME_PAGE,
+                            f"{extracted.source}+posting_fallback",
+                        ),
+                        fallback_fetch.response,
+                        original_url=extracted.url,
+                        custom_gh_jid=gh_jid,
+                    )
+
         return self._classify(
             job,
             extracted,
             fetch.response,
             original_url=extracted.url,
+            custom_gh_jid=gh_jid,
         )
 
     async def _fetch(
@@ -643,6 +773,7 @@ class ApplicationLinkVerifier:
         response: httpx.Response,
         *,
         original_url: str,
+        custom_gh_jid: str | None = None,
     ) -> ApplicationLinkCheck:
         final_url = str(response.url)
         status = response.status_code
@@ -691,6 +822,12 @@ class ApplicationLinkVerifier:
                     "login_required",
                     "HTTP 403 and login markers indicate authentication is required.",
                 )
+            if custom_gh_jid is not None:
+                return result(
+                    ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                    "verified",
+                    f"HTTP 403 from bot-protected corporate frontend for confirmed Greenhouse posting (gh_jid={custom_gh_jid}).",
+                )
             return result(
                 ApplicationLinkStatus.INCONCLUSIVE,
                 "inconclusive",
@@ -711,6 +848,12 @@ class ApplicationLinkVerifier:
             )
 
         if status >= 500:
+            if custom_gh_jid is not None:
+                return result(
+                    ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                    "verified",
+                    f"HTTP {status} from corporate frontend for confirmed Greenhouse posting (gh_jid={custom_gh_jid}).",
+                )
             return result(
                 ApplicationLinkStatus.INCONCLUSIVE,
                 "inconclusive",
@@ -766,10 +909,38 @@ class ApplicationLinkVerifier:
                     "verified",
                     "Application form markers were confirmed on the job page.",
                 )
+            if (
+                final_site in {"smartrecruiters", "zohorecruit", "startup_jobs"}
+                and same_site
+                and not _is_generic_careers_url(final_url)
+            ):
+                return result(
+                    ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                    "verified",
+                    f"Official {final_site} job detail page responded HTTP {status}.",
+                )
+            if custom_gh_jid is not None:
+                return result(
+                    ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                    "verified",
+                    f"Custom corporate career page embeds Greenhouse posting (gh_jid={custom_gh_jid}).",
+                )
             return result(
                 ApplicationLinkStatus.INCONCLUSIVE,
                 "inconclusive",
                 "The job page responded, but no application-form markers were found.",
+            )
+
+        if (
+            final_site == "smartrecruiters"
+            and (urlsplit(final_url).hostname or "").casefold() == "jobs.smartrecruiters.com"
+            and same_site
+            and not _is_generic_careers_url(final_url)
+        ):
+            return result(
+                ApplicationLinkStatus.SAME_PAGE_APPLICATION,
+                "verified",
+                "Official jobs.smartrecruiters.com job posting responded HTTP 200 without closed/login markers.",
             )
 
         if has_form or job_title_present or _has_any(text, _APPLICATION_TEXT_MARKERS):

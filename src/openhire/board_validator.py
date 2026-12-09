@@ -22,7 +22,11 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from .discovery import SUPPORTED_PLATFORMS, extract_company_name_from_payload
+from .discovery import (
+    SUPPORTED_PLATFORMS,
+    extract_company_name_from_payload,
+    extract_smartrecruiters_company_identifier,
+)
 from .models import BoardStatus, CandidateBoard, CompanyBoard, utc_now
 
 UTC = timezone.utc
@@ -34,6 +38,22 @@ ATS_API_URL_TEMPLATES: dict[str, str] = {
         "{identifier}/jobs?content=true"
     ),
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{identifier}",
+    "workable": (
+        "https://apply.workable.com/api/v1/widget/accounts/{identifier}?details=true"
+    ),
+    "smartrecruiters": (
+        "https://api.smartrecruiters.com/v1/companies/{identifier}/postings?limit=100&offset=0"
+    ),
+    "rippling": "https://ats.rippling.com/api/v2/board/{identifier}/jobs?page=0",
+    "recruitee": "https://{identifier}.recruitee.com/api/offers/",
+    "zohorecruit": "https://{identifier}.zohorecruit.in/jobs/Careers",
+    "keka": "https://{identifier}.keka.com/careers",
+    "startup_jobs": "https://startup.jobs/feeds/jobs?role={identifier}",
+}
+
+_EU_API_BASE_URLS: dict[str, str] = {
+    "greenhouse": "https://boards-api.eu.greenhouse.io",
+    "lever": "https://api.eu.lever.co",
 }
 
 DEFAULT_USER_AGENT = "OpenHireDiscovery/0.1 (+https://github.com/openhire-discovery)"
@@ -203,6 +223,27 @@ class BoardValidator:
                 error=f"Unsupported ATS platform: {candidate.ats_platform}",
             )
 
+        if platform in {"zohorecruit", "keka", "startup_jobs"}:
+            from .ats import ADAPTER_CLASSES
+
+            adapter_cls = ADAPTER_CLASSES[platform]
+            adapter = adapter_cls(
+                timeout=self.timeout,
+                max_retries=self.max_retries,
+                backoff_base=self.backoff_base,
+                backoff_max=self.backoff_max,
+                jitter=self.jitter,
+                user_agent=self.user_agent,
+            )
+            endpoint = adapter.build_jobs_url(candidate)
+            host = urlsplit(endpoint).hostname or platform
+            host_semaphore = host_semaphores.setdefault(
+                host, asyncio.Semaphore(self.per_host_concurrency)
+            )
+            async with global_semaphore:
+                async with host_semaphore:
+                    return await adapter.validate_board(candidate, client=client)
+
         endpoint = self.build_validation_url(candidate)
         host = urlsplit(endpoint).hostname or platform
         host_semaphore = host_semaphores.setdefault(
@@ -219,11 +260,32 @@ class BoardValidator:
 
     @staticmethod
     def build_validation_url(candidate: CandidateBoard) -> str:
-        template = ATS_API_URL_TEMPLATES.get(candidate.ats_platform.lower())
+        platform = candidate.ats_platform.lower()
+        if platform == "zohorecruit":
+            host = (urlsplit(candidate.candidate_url).hostname or "").lower()
+            domain = (
+                "zohorecruit.com"
+                if host.endswith(".zohorecruit.com")
+                else "zohorecruit.in"
+            )
+            return f"https://{quote(candidate.board_identifier, safe='')}.{domain}/jobs/Careers"
+        template = ATS_API_URL_TEMPLATES.get(platform)
         if template is None:
             raise ValueError(f"Unsupported ATS platform: {candidate.ats_platform}")
         identifier = quote(candidate.board_identifier, safe="")
         return template.format(identifier=identifier)
+
+    @staticmethod
+    def _build_eu_validation_url(platform: str, identifier: str) -> str | None:
+        encoded = quote(identifier, safe="")
+        eu_base = _EU_API_BASE_URLS.get(platform)
+        if not eu_base:
+            return None
+        if platform == "greenhouse":
+            return f"{eu_base}/v1/boards/{encoded}/jobs?content=true"
+        if platform == "lever":
+            return f"{eu_base}/v0/postings/{encoded}?mode=json"
+        return None
 
     async def _request_and_classify(
         self,
@@ -278,6 +340,27 @@ class BoardValidator:
             if response.status_code == 200:
                 return self._classify_success(candidate, response)
 
+            if response.status_code == 404:
+                platform = candidate.ats_platform.lower()
+                eu_url = self._build_eu_validation_url(
+                    platform, candidate.board_identifier
+                )
+                if eu_url and eu_url != endpoint:
+                    try:
+                        eu_response = await client.get(eu_url, timeout=self.timeout)
+                    except (httpx.TimeoutException, httpx.TransportError, AssertionError):
+                        eu_response = None
+                    if eu_response is not None and eu_response.status_code == 200:
+                        return self._classify_success(
+                            candidate,
+                            eu_response,
+                            validation_endpoint=eu_url,
+                            extra_metadata={
+                                "api_base_url": _EU_API_BASE_URLS[platform],
+                                "region": "eu",
+                            },
+                        )
+
             if response.status_code in (400, 404, 410):
                 return self._result(
                     candidate,
@@ -312,6 +395,9 @@ class BoardValidator:
         self,
         candidate: CandidateBoard,
         response: httpx.Response,
+        *,
+        validation_endpoint: str | None = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> BoardValidationResult:
         platform = candidate.ats_platform.lower()
         try:
@@ -335,7 +421,7 @@ class BoardValidator:
                     error="Lever response is not a JSON array",
                 )
             job_count = len(payload)
-        elif platform in {"greenhouse", "ashby"}:
+        elif platform in {"greenhouse", "ashby", "workable"}:
             if not isinstance(payload, dict) or not isinstance(
                 payload.get("jobs"), list
             ):
@@ -346,6 +432,49 @@ class BoardValidator:
                     error=f"{platform.title()} response has no jobs array",
                 )
             job_count = len(payload["jobs"])
+        elif platform == "smartrecruiters":
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("content"), list
+            ):
+                return self._result(
+                    candidate,
+                    BoardStatus.UNSUPPORTED,
+                    http_status=response.status_code,
+                    error="SmartRecruiters response has no content array",
+                )
+            total_found = payload.get("totalFound")
+            job_count = (
+                total_found
+                if isinstance(total_found, int) and total_found >= 0
+                else len(payload["content"])
+            )
+        elif platform == "rippling":
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("items"), list
+            ):
+                return self._result(
+                    candidate,
+                    BoardStatus.UNSUPPORTED,
+                    http_status=response.status_code,
+                    error="Rippling response has no items array",
+                )
+            total_items = payload.get("totalItems")
+            job_count = (
+                total_items
+                if isinstance(total_items, int) and total_items >= 0
+                else len(payload["items"])
+            )
+        elif platform == "recruitee":
+            if not isinstance(payload, dict) or not isinstance(
+                payload.get("offers"), list
+            ):
+                return self._result(
+                    candidate,
+                    BoardStatus.UNSUPPORTED,
+                    http_status=response.status_code,
+                    error="Recruitee response has no offers array",
+                )
+            job_count = len(payload["offers"])
         else:  # pragma: no cover - guarded before the request
             return self._result(
                 candidate,
@@ -355,16 +484,35 @@ class BoardValidator:
             )
 
         status = BoardStatus.ACTIVE if job_count > 0 else BoardStatus.EMPTY
+        canonical_candidate = candidate
+        metadata: dict[str, Any] = {
+            "validation_endpoint": validation_endpoint
+            or self.build_validation_url(candidate),
+            "job_count": job_count,
+        }
+        if platform == "smartrecruiters":
+            canonical_id = extract_smartrecruiters_company_identifier(payload)
+            if (
+                canonical_id
+                and canonical_id.casefold() == candidate.board_identifier.casefold()
+            ):
+                metadata["canonical_board_identifier"] = canonical_id
+                if canonical_id != candidate.board_identifier:
+                    canonical_candidate = candidate.model_copy(
+                        update={
+                            "board_identifier": canonical_id,
+                            "candidate_url": f"https://jobs.smartrecruiters.com/{canonical_id}",
+                        }
+                    )
+        if extra_metadata:
+            metadata.update(extra_metadata)
         return self._result(
-            candidate,
+            canonical_candidate,
             status,
             http_status=response.status_code,
             job_count=job_count,
             company_name=company_name,
-            metadata={
-                "validation_endpoint": self.build_validation_url(candidate),
-                "job_count": job_count,
-            },
+            metadata=metadata,
         )
 
     @staticmethod

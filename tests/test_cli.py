@@ -279,3 +279,93 @@ def test_main_emits_utf8_json_and_handles_invalid_limit(tmp_path, capsys) -> Non
 
     bad_code = main(["harvest", *common_args(tmp_path), "--limit", "-5"])
     assert bad_code == 2
+
+
+def test_main_search_supports_yaml_profile_and_track_flag(tmp_path, capsys) -> None:
+    FakeOrchestrator.payload = {
+        "mode": "search",
+        "run_id": 12,
+        "relevant_jobs": 4,
+        "matched_by_track": {"Backend Developer Intern": 4},
+        "output_path": "output/profile.xlsx",
+    }
+
+    code = main(
+        [
+            "search",
+            *common_args(tmp_path),
+            "--profile",
+            "config/user_profile.yaml",
+            "--track",
+            "backend_intern",
+            "--no-verify-links",
+        ]
+    )
+
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["relevant_jobs"] == 4
+
+    instance = FakeOrchestrator.instances[0]
+    assert instance.calls[0][0] == "search"
+    loaded_profile = instance.calls[0][1]
+    assert "backend_intern" in loaded_profile.tracks
+    assert instance.calls[0][2]["track"] == "backend_intern"
+    assert instance.calls[0][2]["verify_links"] is False
+
+    # Without --profile, missing --role/--location/--skills returns exit code 2.
+    bad_missing = main(["search", *common_args(tmp_path), "--role", "Backend Engineer"])
+    assert bad_missing == 2
+
+
+def test_main_harvest_pending_only_and_poll_tier_flags(tmp_path) -> None:
+    FakeOrchestrator.payload = {"mode": "harvest", "candidates_validated": 5}
+    code_h = main(
+        [
+            "harvest",
+            *common_args(tmp_path),
+            "--validate-pending-only",
+            "--limit",
+            "5",
+        ]
+    )
+    assert code_h == 0
+    assert FakeOrchestrator.instances[0].calls[0][1]["validate_pending_only"] is True
+    assert FakeOrchestrator.instances[0].calls[0][1]["limit"] == 5
+
+    FakeOrchestrator.instances.clear()
+    FakeOrchestrator.payload = {"mode": "poll", "boards_polled": 2}
+    code_p = main(
+        [
+            "poll",
+            *common_args(tmp_path),
+            "--tier",
+            "target",
+        ]
+    )
+    assert code_p == 0
+    assert FakeOrchestrator.instances[0].calls[0][1]["tier"] == "target"
+
+
+def test_main_search_v3_llm_and_delta_flags(tmp_path) -> None:
+    FakeOrchestrator.payload = {"mode": "search", "relevant_jobs": 1}
+    code = main(
+        [
+            "search",
+            *common_args(tmp_path),
+            "--profile",
+            "config/user_profile.yaml",
+            "--no-llm-judge",
+            "--llm-model",
+            "llama3.1:8b",
+            "--only-new",
+            "--since-days",
+            "5",
+        ]
+    )
+    assert code == 0
+    kwargs = FakeOrchestrator.instances[0].calls[0][2]
+    assert kwargs["llm_judge"] is False
+    assert kwargs["llm_model"] == "llama3.1:8b"
+    assert kwargs["only_new"] is True
+    assert kwargs["since_days"] == 5

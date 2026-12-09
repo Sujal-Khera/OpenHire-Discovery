@@ -17,11 +17,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
-from .models import MatchCategory, MatchResult, NormalizedJob, SearchProfile
+from .models import MatchCategory, MatchResult, NormalizedJob, SearchProfile, utc_now
+
+UTC = timezone.utc
 
 # ---------------------------------------------------------------------------
 # Text helpers
@@ -401,6 +404,11 @@ LOCATION_ALIASES: dict[str, tuple[str, ...]] = {
         "manila",
         "malaysia",
         "kuala lumpur",
+        "pakistan",
+        "lahore",
+        "karachi",
+        "islamabad",
+        "rawalpindi",
     ),
     "mexico": ("mexico", "mexico city", "cdmx", "guadalajara", "monterrey"),
     "latam": (
@@ -470,6 +478,36 @@ LOCATION_ALIASES: dict[str, tuple[str, ...]] = {
         "north carolina",
         "new jersey",
         "pennsylvania",
+        "indiana",
+        "indianapolis",
+        "maryland",
+        "baltimore",
+        "michigan",
+        "detroit",
+        "ohio",
+        "columbus",
+        "arizona",
+        "phoenix",
+        "oregon",
+        "portland",
+        "utah",
+        "salt lake city",
+        "minnesota",
+        "minneapolis",
+        "missouri",
+        "st louis",
+        "wisconsin",
+        "madison",
+        "connecticut",
+        "alabama",
+        "kentucky",
+        "tennessee",
+        "nashville",
+        "nevada",
+        "las vegas",
+        "reston",
+        "arlington",
+        "bethesda",
     ),
     "eu": (
         "european union",
@@ -638,6 +676,24 @@ US_EU_UK_RESTRICTION_PHRASES: dict[str, tuple[str, ...]] = {
         "us residents only",
         "us citizens only",
         "must be a us citizen",
+        "us citizen",
+        "u s citizen",
+        "united states citizen",
+        "us citizenship",
+        "united states citizenship",
+        "citizenship required",
+        "continental us",
+        "continental united states",
+        "contiguous us",
+        "contiguous united states",
+        "conus",
+        "security clearance",
+        "secret clearance",
+        "top secret clearance",
+        "ts sci",
+        "public trust",
+        "itar",
+        "federal government",
     ),
     "eu": (
         "must be located in the eu",
@@ -718,6 +774,54 @@ US_EU_UK_RESTRICTION_PHRASES: dict[str, tuple[str, ...]] = {
         "australia-only",
         "remote (australia)",
         "remote - australia",
+        "new zealand only",
+        "located in new zealand",
+        "based in new zealand",
+        "remote (new zealand)",
+        "remote - new zealand",
+    ),
+    "singapore": (
+        "must be located in singapore",
+        "must reside in singapore",
+        "must be based in singapore",
+        "located in singapore",
+        "based in singapore",
+        "reside in singapore",
+        "authorized to work in singapore",
+        "work authorization in singapore",
+        "eligible to work in singapore",
+        "singapore only",
+        "singapore-only",
+        "remote (singapore)",
+        "remote - singapore",
+    ),
+    "japan": (
+        "must be located in japan",
+        "must reside in japan",
+        "must be based in japan",
+        "located in japan",
+        "based in japan",
+        "reside in japan",
+        "located in tokyo",
+        "based in tokyo",
+        "authorized to work in japan",
+        "work authorization in japan",
+        "eligible to work in japan",
+        "japan only",
+        "japan-only",
+        "tokyo only",
+        "remote (japan)",
+        "remote - japan",
+        "remote - tokyo",
+    ),
+    "other_asia": (
+        "must be located in hong kong",
+        "located in hong kong",
+        "based in hong kong",
+        "hong kong only",
+        "hong kong-only",
+        "remote (hong kong)",
+        "remote - hong kong",
     ),
 }
 
@@ -769,7 +873,66 @@ _REMOTE_LOC_EU_RE = _compile_disjunction(
     ("eu", "european union", "european", "europe", "emea")
 )
 _STRUCTURED_GLOBAL_TOKEN_RE = _compile_disjunction(
-    ("india", "apac", "asia pacific", "worldwide", "global"), compact=True
+    ("india", "worldwide", "global"), compact=True
+)
+_GLOBAL_REMOTE_EXPLICIT_RE = _compile_disjunction(
+    (
+        "remote global",
+        "global remote",
+        "remote - global",
+        "remote, global",
+        "remote worldwide",
+        "worldwide remote",
+        "work from anywhere",
+        "anywhere in the world",
+        "anywhere around the world",
+        "anywhere on earth",
+        "fully distributed globally",
+    ),
+    compact=True,
+)
+_GOLANG_RE = re.compile(r"(?<![a-z0-9])golang(?![a-z0-9])", re.IGNORECASE)
+_GO_CASE_RE = re.compile(r"(?<![A-Za-z0-9])Go(?![A-Za-z0-9])")
+_GO_TECH_LIST_RE = re.compile(
+    r"(?:[,/|&]\s*Go(?![A-Za-z0-9])|(?<![A-Za-z0-9])Go\s*[,/|]|\(\s*Go\s*\))"
+)
+_GO_MODIFIER_RE = re.compile(
+    r"(?<![A-Za-z0-9])Go\s+(?:programming|language|developer|engineer|backend|microservices|apis?|services?|codebase|runtime)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_GO_VERB_CONTINUATION_RE = re.compile(
+    r"^\s+(?:to|beyond|above|far|through|on|for|with|live|ahead|deep|wrong|straight|back|fast|home|viral|all|into|out|up|down)\b",
+    re.IGNORECASE,
+)
+_GO_NEARBY_TECH_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:python|java|rust|c\+\+|node(?:\.js)?|typescript|kubernetes|docker|microservices|programming|developer|engineer|backend|grpc|postgresql|redis)(?![A-Za-z0-9+#])",
+    re.IGNORECASE,
+)
+_US_401K_RE = re.compile(r"(?<![a-z0-9])401\s*\(?\s*k\s*\)?(?![a-z0-9])", re.IGNORECASE)
+_INDIA_ANY_MENTION_RE = re.compile(
+    r"(?<![a-z0-9])(?:india|bharat|bengaluru|bangalore|hyderabad|pune|mumbai|chennai|gurugram|gurgaon|noida|delhi|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|inr|lpa|rupees)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_FOREIGN_CURRENCY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("uk", re.compile(r"(?:£\s*\d|\bGBP\b)", re.IGNORECASE)),
+    ("eu", re.compile(r"(?:€\s*\d|\bEUR\b)", re.IGNORECASE)),
+    ("canada", re.compile(r"(?:CA\$\s*\d|C\$\s*\d|\bCAD\b)", re.IGNORECASE)),
+    ("australia", re.compile(r"(?:A\$\s*\d|\bAUD\b)", re.IGNORECASE)),
+    (
+        "us",
+        re.compile(
+            r"(?:\bUSD\b|\$\s*(?:[6-9]\d|[1-9]\d{2})(?:,\d{3}|\s*[kK])\b)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_GLOBAL_COMP_ALLOW_RE = re.compile(
+    r"(?<![a-z0-9])(?:remote\s*[,/-]?\s*global|global\s+remote|worldwide|paid\s+in\s+usd|contractor\s+anywhere)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+_US_STATE_CODE_RE = re.compile(
+    r"(?:,\s*|-\s*|\(\s*|\bRemote\s*[,/-]\s*|\bHybrid\s*[,/-]\s*)"
+    r"(VA|MD|DC|TX|CA|NY|WA|MA|IL|GA|NC|NJ|PA|CO|FL|OH|AZ|MN|MI|TN|CT|MO|WI|UT|NV|KS|IA|AL|KY|SC|OK|NE|NM|WV|ID|HI|NH|ME|RI|MT|DE|SD|ND|AK|VT|WY)\b"
 )
 _DESC_INDIA_EXPLICIT_RE = _compile_disjunction(
     (
@@ -810,10 +973,56 @@ _INFER_INTERN_RE = _compile_disjunction(
         "internship",
         "intern position",
         "intern role",
+        "as an intern",
         "summer intern",
         "winter intern",
+        "spring intern",
+        "fall intern",
         "co-op position",
         "co-op program",
+        "co-op term",
+        "working student",
+        "student position",
+        "student role",
+        "trainee program",
+        "apprenticeship",
+    )
+)
+_STRICT_INTERN_TITLE_RE = _compile_disjunction(
+    (
+        "intern",
+        "internship",
+        "trainee",
+        "co-op",
+        "coop",
+        "apprentice",
+        "apprenticeship",
+        "working student",
+        "student",
+    )
+)
+_ADJACENT_ENGINEERING_TITLE_RE = _compile_disjunction(
+    ("engineer", "developer", "programmer", "scientist", "technical staff")
+)
+_NON_SOFTWARE_ENGINEERING_TITLE_RE = _compile_disjunction(
+    (
+        "mechanical",
+        "electrical",
+        "civil",
+        "chemical",
+        "structural",
+        "manufacturing",
+        "industrial",
+        "process engineer",
+        "facilities",
+        "hvac",
+        "biomedical",
+        "field engineer",
+        "sales",
+        "gtm",
+        "solutions",
+        "customer success",
+        "support",
     )
 )
 _INFER_CONTRACT_RE = _compile_disjunction(
@@ -977,6 +1186,7 @@ class _PreparedJob:
         "_desc_norm",
         "_summary_desc_norm",
         "_skills_searchable",
+        "_raw_skills_text",
         "_compact_title",
         "_compact_summary_desc",
         "_compact_desc",
@@ -988,9 +1198,25 @@ class _PreparedJob:
         self._desc_norm: str | None = None
         self._summary_desc_norm: str | None = None
         self._skills_searchable: str | None = None
+        self._raw_skills_text: str | None = None
         self._compact_title: str | None = None
         self._compact_summary_desc: str | None = None
         self._compact_desc: str | None = None
+
+    @property
+    def raw_skills_text(self) -> str:
+        if self._raw_skills_text is None:
+            self._raw_skills_text = " ".join(
+                part
+                for part in (
+                    self.job.job_title,
+                    self.job.summary or "",
+                    self.job.description or "",
+                    *(self.job.skills or ()),
+                )
+                if part
+            )
+        return self._raw_skills_text
 
     @property
     def desc_norm(self) -> str:
@@ -1046,6 +1272,85 @@ class _PreparedJob:
         return self._compact_desc
 
 
+def extract_raw_compensation_text(raw_data: Mapping[str, Any] | None) -> str:
+    """Extract compact compensation text from raw ATS payload for currency/geo checks."""
+
+    if not isinstance(raw_data, Mapping):
+        return ""
+    parts: list[str] = []
+    comp = raw_data.get("compensation")
+    if isinstance(comp, Mapping):
+        for key in (
+            "compensationTierSummary",
+            "scrapeableCompensationSalarySummary",
+        ):
+            val = comp.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+        components = comp.get("summaryComponents")
+        if isinstance(components, list):
+            for item in components:
+                if isinstance(item, Mapping):
+                    cur = str(item.get("currencyCode") or "").strip()
+                    low = item.get("minValue")
+                    high = item.get("maxValue")
+                    if cur and (low is not None or high is not None):
+                        parts.append(f"{cur} {low or ''}-{high or ''}")
+    pay_details = raw_data.get("payRangeDetails")
+    if isinstance(pay_details, list):
+        for item in pay_details:
+            if isinstance(item, Mapping):
+                cur = str(item.get("currency") or "").strip()
+                low = item.get("rangeStart")
+                high = item.get("rangeEnd")
+                if cur and (low is not None or high is not None):
+                    parts.append(f"{cur} {low or ''}-{high or ''}")
+    for key in ("salaryRangeFormat", "salaryRange", "salary"):
+        val = raw_data.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+        elif isinstance(val, Mapping):
+            cur = str(val.get("currency") or val.get("currencyCode") or "").strip()
+            if cur:
+                parts.append(cur)
+    return " ".join(parts).strip()
+
+
+def detect_foreign_currency_region(
+    job: NormalizedJob,
+    raw_data: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Return a non-India region tag if job compensation is exclusively foreign currency."""
+
+    effective_raw = raw_data if raw_data is not None else job.raw_data
+    comp_text = extract_raw_compensation_text(effective_raw)
+    combined_salary_text = " ".join(
+        p for p in (comp_text, job.summary or "", job.description or "") if p
+    ).strip()
+    if not combined_salary_text:
+        return None
+
+    loc_text = " ".join(
+        p for p in (*(job.locations or ()), job.work_mode or "") if p
+    ).strip()
+    full_context = f"{loc_text} {combined_salary_text}"
+    if _INDIA_ANY_MENTION_RE.search(full_context) is not None:
+        return None
+    if _GLOBAL_COMP_ALLOW_RE.search(full_context) is not None:
+        return None
+
+    # Check structured compensation payload first (always authoritative), then text.
+    target_text = comp_text or combined_salary_text
+    for region, pattern in _FOREIGN_CURRENCY_PATTERNS:
+        if pattern.search(target_text) is not None:
+            return region
+    if comp_text and target_text != combined_salary_text:
+        for region, pattern in _FOREIGN_CURRENCY_PATTERNS:
+            if pattern.search(combined_salary_text) is not None:
+                return region
+    return None
+
+
 def _remote_region_restrictions(
     job: NormalizedJob,
     location_text: str,
@@ -1079,6 +1384,16 @@ def _remote_region_restrictions(
     # Structured location groups catch variants such as "Remote - Europe",
     # "Remote - Mexico", "Remote, Poland".
     regions |= job_groups & NON_INDIA_LOCATION_GROUPS
+
+    # US benefits trap: "401(k)" in a job description with zero India/INR mention.
+    if _US_401K_RE.search(job.description or "") is not None:
+        if _INDIA_ANY_MENTION_RE.search(f"{location_text} {job.description or ''}") is None:
+            regions.add("us")
+
+    # Foreign-currency-only compensation trap (e.g. £75K-95K GBP, €80k EUR, CA$, US $120K+).
+    foreign_region = detect_foreign_currency_region(job)
+    if foreign_region is not None:
+        regions.add(foreign_region)
     return regions
 
 
@@ -1105,13 +1420,13 @@ def _is_restricted_away_from_india_apac(
     if profile_groups & restricted:
         return False
 
-    # Never allow generic "global"/"worldwide" boilerplate in job descriptions
-    # to override an explicit non-India structured location or restriction.
+    # Generic global/worldwide/India structured locations override non-India
+    # description noise unless India-city/global isn't actually covered.
     structured_compact = _compact(location_text)
     if (
         _STRUCTURED_GLOBAL_TOKEN_RE is not None
         and _STRUCTURED_GLOBAL_TOKEN_RE.search(structured_compact) is not None
-    ):
+    ) or bool(job_groups & ({"india", "global"} | INDIA_CITY_GROUPS)):
         return False
     desc_compact = (
         prepared.compact_desc if prepared is not None else _compact(job.description)
@@ -1120,6 +1435,26 @@ def _is_restricted_away_from_india_apac(
         _DESC_INDIA_EXPLICIT_RE is not None
         and _DESC_INDIA_EXPLICIT_RE.search(desc_compact) is not None
     ):
+        return False
+    return True
+
+
+def _title_restricts_away_from_india_apac(
+    job_title: str | None,
+    all_job_groups: set[str],
+    *,
+    profile_groups: set[str] | frozenset[str],
+) -> bool:
+    if not (profile_groups & ({"india", "apac"} | INDIA_CITY_GROUPS)):
+        return False
+    if all_job_groups & ({"india", "global"} | INDIA_CITY_GROUPS):
+        return False
+    title_groups = _location_groups(job_title)
+    if not (title_groups & NON_INDIA_LOCATION_GROUPS):
+        return False
+    if title_groups & ({"india", "global"} | INDIA_CITY_GROUPS):
+        return False
+    if profile_groups & (title_groups & NON_INDIA_LOCATION_GROUPS):
         return False
     return True
 
@@ -1153,6 +1488,7 @@ def _evaluate_location(
         profile_non_remote_entries = compiled.profile_non_remote_entries
         profile_non_remote_patterns = compiled.profile_non_remote_patterns
         profile_has_concrete_place = compiled.profile_has_concrete_place
+        profile_has_bare_remote = compiled.profile_has_bare_remote
         acceptable_remote_groups = compiled.acceptable_remote_groups
         acceptable_concrete_union = compiled.acceptable_concrete_union
     else:
@@ -1177,6 +1513,10 @@ def _evaluate_location(
         profile_has_concrete_place = bool(profile_groups - {"remote", "global"}) or bool(
             profile_non_remote_entries
         )
+        profile_has_bare_remote = any(
+            _normalize_text(loc) in _PROFILE_REMOTE_ONLY_WORDS
+            for loc in profile_entries
+        )
         concrete_groups = profile_groups - {"remote"}
         acceptable_remote_groups = frozenset().union(
             *(_acceptable_location_groups(pg) for pg in concrete_groups)
@@ -1196,6 +1536,50 @@ def _evaluate_location(
     if job.work_mode:
         job_location_text = f"{job_location_text} {job.work_mode}".strip()
 
+    if not entries:
+        if profile_targets_india_apac and (not profile_has_bare_remote or wm_remote):
+            if _is_restricted_away_from_india_apac(
+                job,
+                profile_groups=profile_groups,
+                job_groups=set(),
+                location_text=job_location_text,
+                prepared=prepared,
+            ) or _title_restricts_away_from_india_apac(
+                job.job_title,
+                set(),
+                profile_groups=profile_groups,
+            ):
+                return _LocationResult(
+                    False,
+                    False,
+                    "job location is missing and description restricts away from India/Global Remote",
+                )
+            desc_and_title = f"{job.job_title} {job.summary or ''} {job.description or ''}"
+            compact_dt = _compact(desc_and_title)
+            has_explicit_india = _INDIA_ANY_MENTION_RE.search(desc_and_title) is not None
+            has_explicit_global = (
+                _GLOBAL_REMOTE_EXPLICIT_RE is not None
+                and _GLOBAL_REMOTE_EXPLICIT_RE.search(compact_dt) is not None
+            )
+            if not (has_explicit_india or has_explicit_global):
+                return _LocationResult(
+                    False,
+                    False,
+                    "job location is missing and description does not state India or Global Remote",
+                )
+            if profile_requires_remote and not wm_remote:
+                return _LocationResult(
+                    False,
+                    False,
+                    "job does not list a remote option",
+                )
+            return _LocationResult(
+                True,
+                bool(wm_remote),
+                "description explicitly states India or Global Remote eligibility",
+                "Remote" if wm_remote else None,
+            )
+
     if not entries and not wm_norm:
         if profile_requires_remote:
             return _LocationResult(
@@ -1211,7 +1595,13 @@ def _evaluate_location(
     entry_infos: list[tuple[str, str, frozenset[str], bool, bool]] = []
     for entry in entries:
         e_norm = _normalize_text(entry)
-        e_groups = _location_groups_cached(e_norm)
+        e_groups_set = set(_location_groups_cached(e_norm))
+        if (
+            not (e_groups_set & ({"india"} | INDIA_CITY_GROUPS))
+            and _US_STATE_CODE_RE.search(entry) is not None
+        ):
+            e_groups_set.add("us")
+        e_groups = frozenset(e_groups_set)
         e_onsite = bool(
             e_norm and _ONSITE_RE is not None and _ONSITE_RE.search(e_norm) is not None
         )
@@ -1321,10 +1711,48 @@ def _evaluate_location(
             True, True, "remote role with no conflicting regional restriction", "Remote"
         )
 
+    # Reject "Remote - APAC" / APAC postings that restrict to non-India countries/cities
+    # (e.g., Tokyo, Japan, Singapore, Hong Kong, Australia, NZ) without listing India.
+    if profile_targets_india_apac and _title_restricts_away_from_india_apac(
+        job.job_title,
+        all_job_groups,
+        profile_groups=profile_groups,
+    ):
+        return _LocationResult(
+            False,
+            False,
+            f"job title '{job.job_title}' restricts APAC/remote eligibility away from India",
+        )
+    if (
+        profile_targets_india_apac
+        and "apac" in all_job_groups
+        and not (all_job_groups & ({"india", "global"} | INDIA_CITY_GROUPS))
+        and _is_restricted_away_from_india_apac(
+            job,
+            profile_groups=profile_groups,
+            job_groups=all_job_groups,
+            location_text=job_location_text,
+            prepared=prepared,
+        )
+    ):
+        return _LocationResult(
+            False,
+            False,
+            f"APAC location '{job_location_text}' is restricted to non-India regions",
+        )
+
     # Non-remote-only profiles (e.g., "India", "Bengaluru", or ["India", "Remote"]).
     # 1. Check direct regional/city matches across structured entries.
     for entry, e_norm, e_groups, _, _ in entry_infos:
         if acceptable_concrete_union & e_groups:
+            if (
+                "apac" in e_groups
+                and not (e_groups & ({"india", "global"} | INDIA_CITY_GROUPS))
+                and profile_targets_india_apac
+                and (all_job_groups & NON_INDIA_LOCATION_GROUPS)
+                and not (all_job_groups & ({"india", "global"} | INDIA_CITY_GROUPS))
+            ):
+                continue
             return _LocationResult(
                 True, True, f"location matched {entry}", entry
             )
@@ -1422,7 +1850,7 @@ def _infer_employment_from_description(description_norm: str | None) -> str | No
     if not text:
         return None
     if (
-        ("intern" in text or "co op" in text)
+        ("intern" in text or "co op" in text or "student" in text or "trainee" in text or "apprentice" in text)
         and _INFER_INTERN_RE is not None
         and _INFER_INTERN_RE.search(text) is not None
     ):
@@ -1473,9 +1901,16 @@ def _evaluate_employment(
     title_type = _canonical_employment_type_from_norm(title_norm)
     advertised = _canonical_employment_type(job.employment_type)
 
+    strict_internship = "internship" in requested and "full_time" not in requested
+
     # A title that explicitly says "Intern", "Contract", or "Part-time" is
     # authoritative over a missing or generic employment_type field.
-    if title_type == "internship":
+    desc_norm: str | None = None
+    if title_type == "internship" or (
+        strict_internship
+        and _STRICT_INTERN_TITLE_RE is not None
+        and _STRICT_INTERN_TITLE_RE.search(title_norm) is not None
+    ):
         effective: str | None = "internship"
     elif advertised is not None and advertised != "other":
         effective = advertised
@@ -1490,6 +1925,12 @@ def _evaluate_employment(
         effective = _infer_employment_from_description(desc_norm)
 
     if effective is None or effective == "other":
+        if strict_internship:
+            return _EmploymentResult(
+                False,
+                False,
+                "strict internship search requires an explicit intern/co-op/trainee/apprentice/student signal",
+            )
         return _EmploymentResult(True, False, "employment type not provided")
 
     if effective in requested:
@@ -1510,17 +1951,25 @@ class _ExclusionResult:
     location: str = "title"
 
 
-def _evaluate_exclusions(
+def _evaluate_shared_global_exclusions(
     job: NormalizedJob,
     profile: SearchProfile,
     *,
     compiled: _CompiledProfile | None = None,
     prepared: _PreparedJob | None = None,
 ) -> _ExclusionResult:
-    title = prepared.title_norm if prepared is not None else _normalize_text(job.job_title)
-    target_level = compiled.target_level if compiled is not None else _target_level(profile)
+    """Evaluate profile ``title_excluded_keywords`` and ``excluded_keywords``."""
 
+    title = prepared.title_norm if prepared is not None else _normalize_text(job.job_title)
+    title_only_keywords = getattr(profile, "title_excluded_keywords", ()) or ()
     if compiled is not None:
+        if (
+            compiled.explicit_title_any_re is not None
+            and compiled.explicit_title_any_re.search(title) is not None
+        ):
+            for keyword, pattern in compiled.explicit_title_rules:
+                if pattern.search(title) is not None:
+                    return _ExclusionResult(False, keyword, "title")
         if not compiled.has_multi_exclusions:
             if (
                 compiled.excluded_title_any_re is not None
@@ -1566,6 +2015,9 @@ def _evaluate_exclusions(
                     ):
                         return _ExclusionResult(False, keyword, "description")
     else:
+        for keyword in title_only_keywords:
+            if _contains_phrase(title, keyword):
+                return _ExclusionResult(False, keyword, "title")
         for keyword in profile.excluded_keywords:
             normalized_keyword = _normalize_text(keyword)
             if not normalized_keyword:
@@ -1598,6 +2050,24 @@ def _evaluate_exclusions(
                     desc_compact, keyword
                 ):
                     return _ExclusionResult(False, keyword, "description")
+    return _ExclusionResult(True)
+
+
+def _evaluate_exclusions(
+    job: NormalizedJob,
+    profile: SearchProfile,
+    *,
+    compiled: _CompiledProfile | None = None,
+    prepared: _PreparedJob | None = None,
+) -> _ExclusionResult:
+    shared = _evaluate_shared_global_exclusions(
+        job, profile, compiled=compiled, prepared=prepared
+    )
+    if not shared.passed:
+        return shared
+
+    title = prepared.title_norm if prepared is not None else _normalize_text(job.job_title)
+    target_level = compiled.target_level if compiled is not None else _target_level(profile)
 
     # Seniority is a title concern only; descriptions may mention senior
     # colleagues without changing the advertised level of the role.
@@ -1681,9 +2151,88 @@ MISMATCHED_ENGINEERING_TRACKS: dict[str, tuple[str, ...]] = {
         "mechanical",
         "robotics",
     ),
-    "qa": ("qa", "quality assurance", "sdet", "test automation", "manual test"),
-    "security": ("security", "infosec", "appsec", "cybersecurity", "pentest"),
+    "qa": (
+        "qa",
+        "qe",
+        "quality assurance",
+        "quality engineer",
+        "quality engineering",
+        "sdet",
+        "test automation",
+        "automation test",
+        "manual test",
+        "software engineer in test",
+    ),
+    "security": (
+        "security",
+        "infosec",
+        "appsec",
+        "cybersecurity",
+        "pentest",
+        "threat research",
+        "threat investigation",
+        "threat intelligence",
+        "soc analyst",
+    ),
+    "bioinformatics": ("bioinformatics", "computational biology", "genomics"),
+    "ecommerce_cms": (
+        "shopify",
+        "wordpress",
+        "magento",
+        "woocommerce",
+        "salesforce developer",
+        "servicenow developer",
+    ),
+    "erp_sap": (
+        "sap abap",
+        "sap btp",
+        "sap business technology platform",
+        "sap fico",
+        "sap hana",
+        "sap basis",
+        "sap mm",
+        "sap sd",
+    ),
+    "oracle_db": (
+        "oracle dba",
+        "oracle apex",
+        "oracle apps",
+        "oracle fusion",
+        "oracle erp",
+    ),
+    "finance_ops": (
+        "accounts receivable",
+        "accounts payable",
+        "liquidity testing",
+    ),
+    "business_product_ops": (
+        "product ops",
+        "product operations",
+        "business analyst",
+        "data processing specialist",
+        "conversation quality",
+        "quantum and spss",
+    ),
+    "field_hardware_support": (
+        "field application engineer",
+        "optical aligner",
+        "escalation engineer",
+    ),
 }
+
+_GENERAL_SPECIALTY_TRACKS = frozenset(
+    {
+        "qa",
+        "security",
+        "bioinformatics",
+        "ecommerce_cms",
+        "erp_sap",
+        "oracle_db",
+        "finance_ops",
+        "business_product_ops",
+        "field_hardware_support",
+    }
+)
 
 
 _FULLSTACK_RE = _compile_disjunction(("fullstack", "full stack", "full-stack"))
@@ -1755,6 +2304,23 @@ def _evaluate_role(
                         f"role '{job.job_title}' targets '{track}' track rather "
                         f"than requested backend role '{profile.role}'",
                     )
+    elif compiled is not None:
+        prof_fams = compiled.profile_families
+    else:
+        prof_fams = frozenset(
+            _role_families(" ".join([profile.role, *profile.alternative_titles]))
+        )
+    if not targets_backend and (prof_fams & {"software", "data"}):
+        if _BACKEND_WORD_RE is None or _BACKEND_WORD_RE.search(title_norm) is None:
+            for track, pattern in _MISMATCHED_TRACK_PATTERNS:
+                if track not in _GENERAL_SPECIALTY_TRACKS or track in requested_tracks:
+                    continue
+                if pattern.search(title_norm) is not None:
+                    return _RoleResult(
+                        False,
+                        f"role '{job.job_title}' targets '{track}' track rather "
+                        f"than requested role '{profile.role}'",
+                    )
 
     if compiled is not None:
         profile_families = compiled.profile_families
@@ -1767,7 +2333,19 @@ def _evaluate_role(
         )
 
     job_families = _role_families_from_norm(title_norm)
+    open_similar = bool(getattr(profile, "open_to_similar_roles", False))
     if not profile_families or not job_families:
+        if (
+            open_similar
+            and profile_families & {"software", "data"}
+            and _ADJACENT_ENGINEERING_TITLE_RE is not None
+            and _ADJACENT_ENGINEERING_TITLE_RE.search(title_norm) is not None
+            and (
+                _NON_SOFTWARE_ENGINEERING_TITLE_RE is None
+                or _NON_SOFTWARE_ENGINEERING_TITLE_RE.search(title_norm) is None
+            )
+        ):
+            return _RoleResult(True, "adjacent engineering role", direct=True)
         return _RoleResult(True, "role family could not be classified")
 
     # Reject titles whose leading family is clearly unrelated, such as
@@ -1805,6 +2383,8 @@ def _evaluate_role(
         return _RoleResult(True, "role family matched", direct=True)
 
     if related & job_families:
+        if open_similar:
+            return _RoleResult(True, "related role family", direct=True)
         return _RoleResult(True, "related role family")
 
     return _RoleResult(
@@ -1830,6 +2410,7 @@ def _stage_one(
     *,
     compiled: _CompiledProfile | None = None,
     prepared: _PreparedJob | None = None,
+    precomputed_location: _LocationResult | None = None,
 ) -> _StageOneResult:
     exclusion = _evaluate_exclusions(
         job, profile, compiled=compiled, prepared=prepared
@@ -1853,8 +2434,10 @@ def _stage_one(
     if not role.passed:
         return _StageOneResult(False, [role.reason])
 
-    location = _evaluate_location(
-        job, profile, compiled=compiled, prepared=prepared
+    location = (
+        precomputed_location
+        if precomputed_location is not None
+        else _evaluate_location(job, profile, compiled=compiled, prepared=prepared)
     )
     if not location.passed:
         return _StageOneResult(False, [location.reason])
@@ -1931,6 +2514,8 @@ _GENERIC_TITLE_TOKENS = frozenset(
         "swe",
     }
 )
+_ROMAN_NUMERAL_TOKENS = frozenset({"i", "ii", "iii", "iv", "v"})
+_NON_CORE_TITLE_TOKENS = _GENERIC_TITLE_TOKENS | _ROMAN_NUMERAL_TOKENS
 
 BACKEND_CUES = (
     "backend",
@@ -2046,6 +2631,56 @@ def _skill_weight_compiled(
     return 0.8
 
 
+def _matches_go_skill(
+    raw_text: str, raw_skills: Iterable[str] | None = None
+) -> int | None:
+    """Return index of an authentic Go programming match in ``raw_text``, or ``None``.
+
+    Bare English ``"go"`` verbs ("as you go", "go to market") are excluded; only
+    ``golang``, explicit ``Go`` skill tags, tech-list syntax (``Go,`` / ``/Go``),
+    or case-sensitive ``Go`` near programming keywords qualify.
+    """
+
+    if raw_skills:
+        for item in raw_skills:
+            if isinstance(item, str) and item.strip().casefold() in {"go", "golang"}:
+                return 0
+    if not raw_text:
+        return None
+    golang_hit = _GOLANG_RE.search(raw_text)
+    if golang_hit is not None:
+        return golang_hit.start()
+    for match in _GO_CASE_RE.finditer(raw_text):
+        tail = raw_text[match.end() : match.end() + 24]
+        if _GO_VERB_CONTINUATION_RE.match(tail):
+            continue
+        win_start = max(0, match.start() - 80)
+        win_end = min(len(raw_text), match.end() + 80)
+        window = raw_text[win_start:win_end]
+        local_list = raw_text[max(0, match.start() - 4) : min(len(raw_text), match.end() + 4)]
+        if (
+            _GO_TECH_LIST_RE.search(local_list) is not None
+            or _GO_MODIFIER_RE.search(raw_text[match.start() : min(len(raw_text), match.end() + 30)]) is not None
+            or _GO_NEARBY_TECH_RE.search(window) is not None
+        ):
+            return match.start()
+    return None
+
+
+def _go_skill_weight(
+    raw_desc: str, raw_skills: Iterable[str] | None = None
+) -> float:
+    hit_pos = _matches_go_skill(raw_desc, raw_skills)
+    if hit_pos is None or not raw_desc:
+        return 0.8
+    context = _normalize_text(raw_desc[max(0, hit_pos - 120) : hit_pos])
+    if _PREFERRED_CONTEXT_RE is not None and _PREFERRED_CONTEXT_RE.search(context) is not None:
+        return 0.7
+    if _REQUIRED_CONTEXT_RE is not None and _REQUIRED_CONTEXT_RE.search(context) is not None:
+        return 1.0
+    return 0.8
+
+
 def _match_skills(
     job: NormalizedJob,
     profile: SearchProfile,
@@ -2054,7 +2689,10 @@ def _match_skills(
     prepared: _PreparedJob | None = None,
     compute_weights: bool = True,
 ) -> _SkillMatchResult:
-    if not profile.skills:
+    all_skills = profile.skills or list(
+        dict.fromkeys([*(profile.core_skills or ()), *(profile.bonus_skills or ())])
+    )
+    if not all_skills:
         return _SkillMatchResult([], [], 0.5, 0.5)
 
     searchable = (
@@ -2071,6 +2709,20 @@ def _match_skills(
             )
         )
     )
+    raw_searchable = (
+        prepared.raw_skills_text
+        if prepared is not None
+        else " ".join(
+            part
+            for part in (
+                job.job_title,
+                job.summary or "",
+                job.description or "",
+                *(job.skills or ()),
+            )
+            if part
+        )
+    )
     description = (
         (prepared.desc_norm if prepared is not None else _normalize_text(job.description))
         if compute_weights
@@ -2079,32 +2731,71 @@ def _match_skills(
     matched: list[str] = []
     missing: list[str] = []
     weight = 0.0
+    core_hits = 0
+    core_weight = 0.0
+    bonus_weight = 0.0
+    core_set = (
+        compiled.core_skill_set
+        if compiled is not None
+        else frozenset(s.strip().casefold() for s in (profile.core_skills or ()) if s and s.strip())
+    )
+    bonus_set = (
+        compiled.bonus_skill_set
+        if compiled is not None
+        else frozenset(s.strip().casefold() for s in (profile.bonus_skills or ()) if s and s.strip())
+    )
     skill_matchers = (
         compiled.skill_matchers
         if compiled is not None
-        else _compile_skill_matchers(profile.skills)
+        else _compile_skill_matchers(all_skills)
     )
     for skill, alias_needles, any_pattern, alias_patterns in skill_matchers:
-        if (
-            any_pattern is not None
-            and any(needle in searchable for needle in alias_needles)
-            and any_pattern.search(searchable) is not None
-        ):
+        sk = skill.strip().casefold()
+        if sk == "go":
+            is_hit = _matches_go_skill(raw_searchable, job.skills) is not None
+        else:
+            is_hit = (
+                any_pattern is not None
+                and any(needle in searchable for needle in alias_needles)
+                and any_pattern.search(searchable) is not None
+            )
+        if is_hit:
             matched.append(skill)
             if compute_weights:
-                weight += _skill_weight_compiled(description, alias_patterns)
+                if sk == "go":
+                    w = _go_skill_weight(job.description or "", job.skills)
+                else:
+                    w = _skill_weight_compiled(description, alias_patterns)
+                weight += w
+                if core_set and sk in core_set:
+                    core_hits += 1
+                    core_weight += w
+                elif bonus_set and sk in bonus_set:
+                    bonus_weight += w
         else:
             missing.append(skill)
 
     if not compute_weights:
         return _SkillMatchResult(matched, missing, 0.0, 0.0)
-    score = weight / len(profile.skills)
+
+    if core_set:
+        if core_hits == 0:
+            core_score = 0.0
+        elif core_hits == 1:
+            core_score = min(0.62, max(0.45, 0.62 * core_weight))
+        else:
+            core_score = min(0.85, 0.72 + 0.13 * min(1.0, max(0.0, (core_weight - 1.4) / 1.2)))
+        bonus_lift = min(0.20, 0.08 * bonus_weight)
+        score = min(1.0, core_score + bonus_lift)
+        return _SkillMatchResult(matched, missing, score, min(1.0, weight))
+
+    score = weight / len(all_skills)
     return _SkillMatchResult(matched, missing, min(1.0, score), min(1.0, weight))
 
 
 def _core_title_tokens(text: str) -> set[str]:
     tokens = set(_normalize_text(text).split())
-    return tokens - _GENERIC_TITLE_TOKENS
+    return tokens - _NON_CORE_TITLE_TOKENS
 
 
 def _title_similarity(candidate: str, job_title: str) -> float:
@@ -2148,7 +2839,7 @@ def _best_title_match(
     if not right:
         return 0.0, None
     right_tokens = set(right.split())
-    right_core = right_tokens - _GENERIC_TITLE_TOKENS
+    right_core = right_tokens - _NON_CORE_TITLE_TOKENS
 
     candidates = (
         compiled.title_candidates
@@ -2183,11 +2874,32 @@ def _best_title_match(
     return best_score, best_label
 
 
+_NUMBER_WORDS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
 _REQUIRED_YEARS_RE = re.compile(
-    r"(?P<low>\d{1,2})\s*(?:\+|plus)?\s*"
-    r"(?:(?:-|–|—|to)\s*(?P<high>\d{1,2}))?\s*(?:years?|yrs?)",
+    r"(?P<low>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:\+|plus)?\s*"
+    r"(?:(?:-|–|—|to)\s*(?P<high>\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten))?"
+    r"(?:\s+or\s+more)?\s*(?:years?|yrs?)",
     re.IGNORECASE,
 )
+
+
+def _parse_year_token(token: str) -> int | None:
+    lowered = token.strip().casefold()
+    if lowered.isdigit():
+        return int(lowered)
+    return _NUMBER_WORDS.get(lowered)
 
 
 def _required_years(description: str | None) -> int | None:
@@ -2198,8 +2910,8 @@ def _required_years(description: str | None) -> int | None:
     any_year: list[int] = []
     for match in _REQUIRED_YEARS_RE.finditer(text):
         context = text[max(0, match.start() - 100) : match.end() + 60]
-        value = int(match.group("low"))
-        if value <= 0 or value > 30:
+        value = _parse_year_token(match.group("low"))
+        if value is None or value <= 0 or value > 30:
             continue
         if any(
             ignore in context
@@ -2451,6 +3163,13 @@ def _stage_two(
     skill_result = _match_skills(
         job, profile, compiled=compiled, prepared=prepared, compute_weights=True
     )
+    if (
+        getattr(profile, "open_to_similar_roles", False)
+        and stage_one.role_aligned
+        and title_score < 0.65
+        and (len(skill_result.matched) >= 2 or (skill_result.matched and title_score >= 0.45))
+    ):
+        title_score = 0.65
     experience = _experience_signal(
         job, profile, compiled=compiled, prepared=prepared
     )
@@ -2606,7 +3325,7 @@ def _compile_title_candidates(
     for candidate in (profile.role, *profile.alternative_titles):
         left = _normalize_text(candidate)
         tokens = set(left.split()) if left else set()
-        core = tokens - _GENERIC_TITLE_TOKENS
+        core = tokens - _NON_CORE_TITLE_TOKENS
         candidates.append((candidate, left, tokens, core))
     return tuple(candidates)
 
@@ -2616,6 +3335,8 @@ class _CompiledProfile:
     """Precomputed static regexes and normalized sets for a ``SearchProfile``."""
 
     target_level: str
+    explicit_title_rules: tuple[tuple[str, re.Pattern[str]], ...]
+    explicit_title_any_re: re.Pattern[str] | None
     excluded_rules: tuple[
         tuple[str, bool, re.Pattern[str] | None, re.Pattern[str] | None], ...
     ]
@@ -2632,6 +3353,7 @@ class _CompiledProfile:
     profile_non_remote_entries: tuple[str, ...]
     profile_non_remote_patterns: tuple[re.Pattern[str], ...]
     profile_has_concrete_place: bool
+    profile_has_bare_remote: bool
     acceptable_remote_groups: frozenset[str]
     acceptable_concrete_union: frozenset[str]
     title_candidates: tuple[tuple[str, str, set[str], set[str]], ...]
@@ -2644,6 +3366,8 @@ class _CompiledProfile:
         ],
         ...,
     ]
+    core_skill_set: frozenset[str]
+    bonus_skill_set: frozenset[str]
     profile_core_token_patterns: tuple[tuple[str, re.Pattern[str]], ...]
 
 
@@ -2653,21 +3377,60 @@ def _profile_key(profile: SearchProfile) -> tuple[Any, ...]:
         tuple(profile.alternative_titles),
         tuple(profile.locations),
         tuple(profile.skills),
+        tuple(getattr(profile, "core_skills", ()) or ()),
+        tuple(getattr(profile, "bonus_skills", ()) or ()),
         tuple(profile.employment_types),
         tuple(profile.excluded_keywords),
+        tuple(getattr(profile, "title_excluded_keywords", ()) or ()),
+        bool(getattr(profile, "open_to_similar_roles", False)),
+        getattr(profile, "max_age_days", None),
     )
 
 
 @lru_cache(maxsize=64)
 def _compile_profile_cached(key: tuple[Any, ...]) -> _CompiledProfile:
-    role, alt_titles, locations, skills, emp_types, excluded_keywords = key
+    (
+        role,
+        alt_titles,
+        locations,
+        skills,
+        core_skills,
+        bonus_skills,
+        emp_types,
+        excluded_keywords,
+        title_excluded_keywords,
+        open_to_similar_roles,
+        max_age_days,
+    ) = key
+    merged_skills = list(
+        dict.fromkeys([*skills, *core_skills, *bonus_skills])
+    )
     profile = SearchProfile(
         role=role,
         alternative_titles=list(alt_titles),
         locations=list(locations),
-        skills=list(skills),
+        skills=merged_skills,
+        core_skills=list(core_skills),
+        bonus_skills=list(bonus_skills),
         employment_types=list(emp_types),
         excluded_keywords=list(excluded_keywords),
+        title_excluded_keywords=list(title_excluded_keywords),
+        open_to_similar_roles=open_to_similar_roles,
+        max_age_days=max_age_days,
+    )
+
+    explicit_title_rules: list[tuple[str, re.Pattern[str]]] = []
+    explicit_title_needles: list[str] = []
+    for keyword in profile.title_excluded_keywords:
+        normalized_keyword = _normalize_text(keyword)
+        if not normalized_keyword:
+            continue
+        explicit_title_needles.append(normalized_keyword)
+        explicit_title_rules.append((keyword, _phrase_pattern(normalized_keyword)))
+    explicit_title_any_re = (
+        _compile_disjunction(explicit_title_needles)
+        if explicit_title_needles
+        else None
     )
 
     excluded_rules: list[
@@ -2727,6 +3490,10 @@ def _compile_profile_cached(key: tuple[Any, ...]) -> _CompiledProfile:
     profile_has_concrete_place = bool(profile_groups - {"remote", "global"}) or bool(
         profile_non_remote_entries
     )
+    profile_has_bare_remote = any(
+        _normalize_text(loc) in _PROFILE_REMOTE_ONLY_WORDS
+        for loc in profile_entries
+    )
     concrete_profile_groups = profile_groups - {"remote"}
     acceptable_union = frozenset().union(
         *(_acceptable_location_groups(pg) for pg in concrete_profile_groups)
@@ -2735,6 +3502,8 @@ def _compile_profile_cached(key: tuple[Any, ...]) -> _CompiledProfile:
     core_tokens = sorted(_core_title_tokens(profile_text))
     return _CompiledProfile(
         target_level=_target_level(profile),
+        explicit_title_rules=tuple(explicit_title_rules),
+        explicit_title_any_re=explicit_title_any_re,
         excluded_rules=tuple(excluded_rules),
         has_multi_exclusions=has_multi,
         excluded_title_any_re=excluded_title_any_re,
@@ -2749,10 +3518,17 @@ def _compile_profile_cached(key: tuple[Any, ...]) -> _CompiledProfile:
         profile_non_remote_entries=profile_non_remote_entries,
         profile_non_remote_patterns=profile_non_remote_patterns,
         profile_has_concrete_place=profile_has_concrete_place,
+        profile_has_bare_remote=profile_has_bare_remote,
         acceptable_remote_groups=acceptable_union,
         acceptable_concrete_union=acceptable_union,
         title_candidates=_compile_title_candidates(profile),
         skill_matchers=_compile_skill_matchers(profile.skills),
+        core_skill_set=frozenset(
+            s.strip().casefold() for s in profile.core_skills if s and s.strip()
+        ),
+        bonus_skill_set=frozenset(
+            s.strip().casefold() for s in profile.bonus_skills if s and s.strip()
+        ),
         profile_core_token_patterns=_compile_phrase_entries(core_tokens),
     )
 
@@ -2780,8 +3556,60 @@ class MatchingEngine:
 
         compiled = _compile_profile_cached(_profile_key(profile))
         prepared = _PreparedJob(job)
-        stage_one = _stage_one(
+        return self._match_prepared(
             job, profile, compiled=compiled, prepared=prepared
+        )
+
+    def _match_prepared(
+        self,
+        job: NormalizedJob,
+        profile: SearchProfile,
+        *,
+        compiled: _CompiledProfile,
+        prepared: _PreparedJob,
+        precomputed_location: _LocationResult | None = None,
+        now: datetime | None = None,
+    ) -> MatchResult:
+        reference_now = now or utc_now()
+        if reference_now.tzinfo is None:
+            reference_now = reference_now.replace(tzinfo=UTC)
+        posted_age_days: int | None = None
+        if job.date_posted is not None:
+            posted_dt = (
+                job.date_posted.replace(tzinfo=UTC)
+                if job.date_posted.tzinfo is None
+                else job.date_posted.astimezone(UTC)
+            )
+            posted_age_days = max(0, (reference_now - posted_dt).days)
+            max_age_days = getattr(profile, "max_age_days", None)
+            if max_age_days is not None and posted_age_days > max_age_days:
+                skills = _match_skills(
+                    job,
+                    profile,
+                    compiled=compiled,
+                    prepared=prepared,
+                    compute_weights=False,
+                )
+                reason = (
+                    f"Not relevant: posting is stale ({posted_age_days} days old, "
+                    f"exceeds max_age_days={max_age_days})"
+                )
+                if profile.skills:
+                    reason += "; " + _skills_reason(skills, profile)
+                return MatchResult(
+                    category=MatchCategory.NOT_RELEVANT,
+                    score=0.0,
+                    reason=reason,
+                    matched_skills=skills.matched,
+                    missing_skills=skills.missing,
+                )
+
+        stage_one = _stage_one(
+            job,
+            profile,
+            compiled=compiled,
+            prepared=prepared,
+            precomputed_location=precomputed_location,
         )
         if not stage_one.passed:
             skills = _match_skills(
@@ -2805,8 +3633,14 @@ class MatchingEngine:
         stage_two = _stage_two(
             job, profile, stage_one, compiled=compiled, prepared=prepared
         )
+        final_score = stage_two.score
+        freshness_note: str | None = None
+        if posted_age_days is not None and posted_age_days > 90:
+            final_score = max(0.0, final_score - 0.08)
+            freshness_note = f"aged posting penalty (-0.08, {posted_age_days}d old)"
+
         category = _classify(
-            stage_two.score,
+            final_score,
             stage_two.title_score,
             title_aligned=stage_one.role_aligned,
             strong_threshold=self.strong_threshold,
@@ -2814,13 +3648,147 @@ class MatchingEngine:
             weak_threshold=self.weak_threshold,
         )
         reason = _stage_three_reason(category, stage_two, stage_one, profile)
+        if freshness_note is not None:
+            reason = f"{reason}; {freshness_note}"
         return MatchResult(
             category=category,
-            score=round(stage_two.score, 4),
+            score=round(final_score, 4),
             reason=reason,
             matched_skills=stage_two.skill_result.matched,
             missing_skills=stage_two.skill_result.missing,
         )
+
+    def _build_track_context(
+        self,
+        track_profiles: list[tuple[str, SearchProfile]] | tuple[tuple[str, SearchProfile], ...],
+    ) -> tuple[
+        list[tuple[str, SearchProfile, _CompiledProfile]],
+        bool,
+    ]:
+        if not track_profiles:
+            raise ValueError("track_profiles must not be empty")
+        first_profile = track_profiles[0][1]
+        shared_sig = (
+            tuple(first_profile.locations),
+            tuple(first_profile.excluded_keywords),
+            tuple(getattr(first_profile, "title_excluded_keywords", ()) or ()),
+        )
+        all_share_stage1 = len(track_profiles) > 1 and all(
+            (
+                tuple(tp.locations),
+                tuple(tp.excluded_keywords),
+                tuple(getattr(tp, "title_excluded_keywords", ()) or ()),
+            )
+            == shared_sig
+            for _, tp in track_profiles[1:]
+        )
+        compiled_tracks = [
+            (t_key, t_profile, _compile_profile_cached(_profile_key(t_profile)))
+            for t_key, t_profile in track_profiles
+        ]
+        return compiled_tracks, all_share_stage1
+
+    def _match_tracks_compiled(
+        self,
+        job: NormalizedJob,
+        compiled_tracks: list[tuple[str, SearchProfile, _CompiledProfile]],
+        all_share_stage1: bool,
+    ) -> tuple[str, SearchProfile, MatchResult]:
+        prepared = _PreparedJob(job)
+        first_key, first_profile, compiled0 = compiled_tracks[0]
+        if len(compiled_tracks) == 1:
+            return (
+                first_key,
+                first_profile,
+                self._match_prepared(
+                    job, first_profile, compiled=compiled0, prepared=prepared
+                ),
+            )
+
+        precomputed_loc: _LocationResult | None = None
+        if all_share_stage1:
+            shared_excl = _evaluate_shared_global_exclusions(
+                job, first_profile, compiled=compiled0, prepared=prepared
+            )
+            if not shared_excl.passed:
+                return (
+                    first_key,
+                    first_profile,
+                    self._match_prepared(
+                        job, first_profile, compiled=compiled0, prepared=prepared
+                    ),
+                )
+
+            precomputed_loc = _evaluate_location(
+                job, first_profile, compiled=compiled0, prepared=prepared
+            )
+            if not precomputed_loc.passed:
+                return (
+                    first_key,
+                    first_profile,
+                    self._match_prepared(
+                        job,
+                        first_profile,
+                        compiled=compiled0,
+                        prepared=prepared,
+                        precomputed_location=precomputed_loc,
+                    ),
+                )
+
+        rank_order = {
+            MatchCategory.STRONG_MATCH: 3,
+            MatchCategory.POSSIBLE_MATCH: 2,
+            MatchCategory.WEAK_MATCH: 1,
+            MatchCategory.NOT_RELEVANT: 0,
+        }
+        best_key = first_key
+        best_profile = first_profile
+        best_result: MatchResult | None = None
+        best_rank_tuple = (-1, -1.0)
+
+        for t_key, t_profile, t_compiled in compiled_tracks:
+            candidate_result = self._match_prepared(
+                job,
+                t_profile,
+                compiled=t_compiled,
+                prepared=prepared,
+                precomputed_location=precomputed_loc if all_share_stage1 else None,
+            )
+            rank_tuple = (
+                rank_order[candidate_result.category],
+                float(candidate_result.score or 0.0),
+            )
+            if best_result is None or rank_tuple > best_rank_tuple:
+                best_rank_tuple = rank_tuple
+                best_result = candidate_result
+                best_key = t_key
+                best_profile = t_profile
+
+        assert best_result is not None
+        return best_key, best_profile, best_result
+
+    def match_tracks(
+        self,
+        job: NormalizedJob,
+        track_profiles: list[tuple[str, SearchProfile]] | tuple[tuple[str, SearchProfile], ...],
+    ) -> tuple[str, SearchProfile, MatchResult]:
+        """Evaluate multiple tracks for one job with a shared Stage-1 fast-path."""
+
+        compiled_tracks, all_share_stage1 = self._build_track_context(track_profiles)
+        return self._match_tracks_compiled(job, compiled_tracks, all_share_stage1)
+
+    def match_jobs_tracks(
+        self,
+        jobs: Iterable[NormalizedJob],
+        track_profiles: list[tuple[str, SearchProfile]] | tuple[tuple[str, SearchProfile], ...],
+    ) -> list[tuple[str, SearchProfile, MatchResult]]:
+        """Evaluate multiple tracks across a batch of jobs, compiling profiles once."""
+
+        compiled_tracks, all_share_stage1 = self._build_track_context(track_profiles)
+        return [
+            self._match_tracks_compiled(job, compiled_tracks, all_share_stage1)
+            for job in jobs
+        ]
 
     def match_job(self, job: NormalizedJob, profile: SearchProfile) -> MatchResult:
         """Alias for :meth:`match` for callers that prefer an explicit name."""

@@ -12,6 +12,8 @@ interface in :mod:`openhire.discovery`. V1 remains fully usable without one.
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import math
 import os
@@ -51,18 +53,43 @@ COMMON_CRAWL_PATTERNS_BY_PLATFORM: dict[str, tuple[str, ...]] = {
     "lever": ("jobs.lever.co/*",),
     "greenhouse": ("boards.greenhouse.io/*", "job-boards.greenhouse.io/*"),
     "ashby": ("jobs.ashbyhq.com/*",),
+    "workable": ("apply.workable.com/*",),
+    "smartrecruiters": ("jobs.smartrecruiters.com/*",),
+    "rippling": ("ats.rippling.com/*",),
+    "recruitee": ("*.recruitee.com/*",),
+    "zohorecruit": ("*.zohorecruit.in/*", "*.zohorecruit.com/*"),
+    "keka": ("*.keka.com/careers*",),
 }
 
 WAYBACK_PATTERNS_BY_PLATFORM: dict[str, tuple[str, ...]] = {
     "lever": ("jobs.lever.co/*",),
     "greenhouse": ("boards.greenhouse.io/*", "job-boards.greenhouse.io/*"),
     "ashby": ("jobs.ashbyhq.com/*",),
+    "workable": ("apply.workable.com/*",),
+    "smartrecruiters": ("jobs.smartrecruiters.com/*",),
+    "rippling": ("ats.rippling.com/*",),
+    "recruitee": ("*.recruitee.com/*",),
+    "zohorecruit": ("*.zohorecruit.in/jobs/*", "*.zohorecruit.com/jobs/*"),
+    "keka": ("*.keka.com/careers*",),
+}
+
+_WAYBACK_EXTRA_FILTERS_BY_PLATFORM: dict[str, tuple[str, ...]] = {
+    "keka": (
+        r"!original:^https?://(?:www\.)?keka\.com(?::\d+)?/.*",
+        r"original:.*/careers/?$",
+    ),
 }
 
 _BOARD_URL_TEMPLATES = {
     "lever": "https://jobs.lever.co/{slug}",
     "greenhouse": "https://boards.greenhouse.io/{slug}",
     "ashby": "https://jobs.ashbyhq.com/{slug}",
+    "workable": "https://apply.workable.com/{slug}",
+    "smartrecruiters": "https://jobs.smartrecruiters.com/{slug}",
+    "rippling": "https://ats.rippling.com/{slug}/jobs",
+    "recruitee": "https://{slug}.recruitee.com",
+    "zohorecruit": "https://{slug}.zohorecruit.in/jobs/Careers",
+    "keka": "https://{slug}.keka.com/careers",
 }
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
@@ -80,6 +107,7 @@ class HarvestSourceResult:
     error: str | None = None
     prefixes_used: list[str] = field(default_factory=list)
     next_prefix_cursor: int | None = None
+    next_resume_keys: dict[str, str] = field(default_factory=dict)
     started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     completed_at: datetime | None = None
 
@@ -139,6 +167,14 @@ class HarvestReport:
             if result.next_prefix_cursor is not None
         }
 
+    @property
+    def wayback_resume_keys(self) -> dict[str, str]:
+        merged: dict[str, str] = {}
+        for result in self.source_results:
+            if result.next_resume_keys:
+                merged.update(result.next_resume_keys)
+        return merged
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "candidate_count": self.candidate_count,
@@ -146,6 +182,7 @@ class HarvestReport:
             "records_by_source": self.records_by_source,
             "prefixes_by_source": self.prefixes_by_source,
             "next_prefix_cursor": self.next_prefix_cursor,
+            "wayback_resume_keys": self.wayback_resume_keys,
             "errors": self.errors,
             "sources": [
                 {
@@ -211,7 +248,7 @@ def select_prefix_buckets(
 
 
 def _expand_prefix_pattern(base_pattern: str, prefix: str | None) -> str:
-    if not prefix:
+    if not prefix or base_pattern.startswith("*."):
         return base_pattern
     if base_pattern.endswith("/*"):
         return f"{base_pattern[:-1]}{prefix}*"
@@ -591,10 +628,14 @@ async def _harvest_common_crawl_with_client(
     candidates: list[CandidateBoard] = []
     for collection in usable_collections:
         endpoint = str(collection["cdx-api"])
+        seen_patterns: set[str] = set()
         for prefix in prefix_list:
             for platform in selected:
-                for base_pattern in COMMON_CRAWL_PATTERNS_BY_PLATFORM[platform]:
+                for base_pattern in COMMON_CRAWL_PATTERNS_BY_PLATFORM.get(platform, ()):
                     pattern = _expand_prefix_pattern(base_pattern, prefix)
+                    if pattern in seen_patterns:
+                        continue
+                    seen_patterns.add(pattern)
                     pattern_records = 0
                     for page in range(max(1, max_pages)):
                         if pattern_records >= max_records_per_pattern:
@@ -709,6 +750,7 @@ async def harvest_wayback(
     include_numeric_prefixes: bool = False,
     prefixes_per_run: int | None = None,
     prefix_cursor: int = 0,
+    initial_resume_keys: Mapping[str, str] | None = None,
     request_delay_seconds: float = 0.5,
     timeout: float = 30.0,
     max_retries: int = 2,
@@ -733,6 +775,7 @@ async def harvest_wayback(
             include_numeric_prefixes=include_numeric_prefixes,
             prefixes_per_run=prefixes_per_run,
             prefix_cursor=prefix_cursor,
+            initial_resume_keys=initial_resume_keys,
             request_delay_seconds=request_delay_seconds,
             timeout=timeout,
             max_retries=max_retries,
@@ -757,6 +800,7 @@ async def harvest_wayback(
             include_numeric_prefixes=include_numeric_prefixes,
             prefixes_per_run=prefixes_per_run,
             prefix_cursor=prefix_cursor,
+            initial_resume_keys=initial_resume_keys,
             request_delay_seconds=request_delay_seconds,
             timeout=timeout,
             max_retries=max_retries,
@@ -779,6 +823,7 @@ async def _harvest_wayback_with_client(
     include_numeric_prefixes: bool,
     prefixes_per_run: int | None,
     prefix_cursor: int,
+    initial_resume_keys: Mapping[str, str] | None = None,
     request_delay_seconds: float,
     timeout: float,
     max_retries: int,
@@ -806,18 +851,43 @@ async def _harvest_wayback_with_client(
     now = _now()
 
     candidates: list[CandidateBoard] = []
+    seen_patterns: set[str] = set()
+    resume_state: dict[str, str] = (
+        {
+            str(k): str(v)
+            for k, v in initial_resume_keys.items()
+            if isinstance(k, str) and isinstance(v, str) and v
+        }
+        if isinstance(initial_resume_keys, Mapping)
+        else {}
+    )
     for prefix in prefix_list:
         for platform in selected:
-            for base_pattern in WAYBACK_PATTERNS_BY_PLATFORM[platform]:
+            for base_pattern in WAYBACK_PATTERNS_BY_PLATFORM.get(platform, ()):
                 pattern = _expand_prefix_pattern(base_pattern, prefix)
-                resume_key: str | None = None
+                if pattern in seen_patterns:
+                    continue
+                seen_patterns.add(pattern)
+                resume_key: str | None = (
+                    resume_state.get(pattern)
+                    if base_pattern.startswith("*.")
+                    else None
+                )
                 pattern_records = 0
                 for page in range(max(1, max_pages)):
+                    extra_filters = _WAYBACK_EXTRA_FILTERS_BY_PLATFORM.get(
+                        platform, ()
+                    )
+                    filter_value: str | list[str] = (
+                        ["statuscode:200", *extra_filters]
+                        if extra_filters
+                        else "statuscode:200"
+                    )
                     params: dict[str, Any] = {
                         "url": pattern,
                         "output": "json",
                         "fl": "timestamp,original,statuscode",
-                        "filter": "statuscode:200",
+                        "filter": filter_value,
                         "collapse": "urlkey",
                         "limit": str(max(1, page_size)),
                         "showResumeKey": "true",
@@ -841,6 +911,11 @@ async def _harvest_wayback_with_client(
                         response.raise_for_status()
                         rows, resume_key = _parse_wayback_rows(response.json())
                         result.pages_fetched += 1
+                        if base_pattern.startswith("*."):
+                            if resume_key:
+                                resume_state[pattern] = resume_key
+                            else:
+                                resume_state.pop(pattern, None)
                     except Exception as exc:  # noqa: BLE001 - query failure isolated
                         errors.append(
                             f"{pattern} page {page}: {type(exc).__name__}: {exc}"
@@ -878,6 +953,7 @@ async def _harvest_wayback_with_client(
                     await asyncio.sleep(request_delay_seconds)
 
     result.candidates = deduplicate_candidates(candidates)
+    result.next_resume_keys = resume_state
     result.error = "; ".join(errors) if errors else None
     result.completed_at = _now()
     return result
@@ -896,7 +972,24 @@ def _infer_repository_url(location: str) -> str | None:
 
 
 def _clean_url_token(token: str) -> str:
-    return token.rstrip(".,;:)]}\"'")
+    return token.rstrip(".,;:)]}\"'|`>")
+
+
+def _raw_github_api_fallback_url(url: str) -> str | None:
+    if not url.startswith("https://raw.githubusercontent.com/"):
+        return None
+    parts = url.removeprefix("https://raw.githubusercontent.com/").split("/", 3)
+    if len(parts) < 4:
+        return None
+    owner, repo, branch, path = parts
+    return f"https://api.github.com/repos/{owner}/{repo}/contents/{path}?ref={branch}"
+
+
+_PLATFORM_SEED_ALIASES: dict[str, str] = {
+    "zoho": "zohorecruit",
+    "zoho_recruit": "zohorecruit",
+    "zohorecruit": "zohorecruit",
+}
 
 
 DEFAULT_GITHUB_MAX_BYTES = 10_485_760  # 10 MiB
@@ -972,20 +1065,90 @@ def _urls_from_json_items(
     return urls
 
 
-def _extract_seed_urls(
+def _extract_csv_seed_urls(
     text: str, ats_platform: str | None
+) -> list[tuple[str, bool]] | None:
+    non_comment = [
+        line
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if len(non_comment) < 2 or "," not in non_comment[0]:
+        return None
+    header_cells = {c.strip().lower() for c in non_comment[0].split(",")}
+    known_csv_headers = {
+        "source",
+        "token",
+        "platform",
+        "ats",
+        "ats_platform",
+        "slug",
+        "board_token",
+        "board_identifier",
+        "url",
+        "board_url",
+    }
+    if not (header_cells & known_csv_headers):
+        return None
+
+    urls: list[tuple[str, bool]] = []
+    reader = csv.DictReader(io.StringIO("\n".join(non_comment)))
+    for row in reader:
+        if not isinstance(row, Mapping):
+            continue
+        norm_row = {
+            (k or "").strip().lower(): (v or "").strip()
+            for k, v in row.items()
+            if k is not None
+        }
+        explicit_url = None
+        for ukey in ("url", "board_url", "candidate_url", "job_board_url", "link"):
+            cand = norm_row.get(ukey) or ""
+            if cand.startswith(("http://", "https://")):
+                explicit_url = cand
+                break
+        if explicit_url:
+            urls.append((explicit_url, False))
+            continue
+
+        raw_plat = (
+            norm_row.get("ats_platform")
+            or norm_row.get("platform")
+            or norm_row.get("ats")
+            or norm_row.get("source")
+            or (ats_platform or "")
+        ).lower()
+        plat = _PLATFORM_SEED_ALIASES.get(raw_plat, raw_plat)
+        if plat not in _BOARD_URL_TEMPLATES:
+            continue
+
+        token = ""
+        for skey in ("token", "slug", "board_token", "board_identifier", "identifier"):
+            if norm_row.get(skey):
+                token = norm_row[skey]
+                break
+        if not token:
+            continue
+        if token.startswith(("http://", "https://")):
+            urls.append((token, False))
+            continue
+        if plat == "zohorecruit" and (".zohorecruit." in token.lower()):
+            urls.append((f"https://{token.strip('/')}/jobs/Careers", False))
+            continue
+        if is_valid_board_identifier(token):
+            urls.append(
+                (
+                    _BOARD_URL_TEMPLATES[plat].format(slug=quote(token, safe="-._~")),
+                    plat == ats_platform,
+                )
+            )
+    return urls
+
+
+def _extract_seed_urls(
+    text: str, ats_platform: str | None, *, source_location: str | None = None
 ) -> list[tuple[str, bool]]:
-    """Extract seed URLs from plain text or JSON seed lists.
-
-    Supports:
-    - JSON arrays of URLs or bare slugs (when ``ats_platform`` is set)
-    - JSON arrays of objects with ``slug``/``token``/``board_token``/``board_identifier``/``url``/``board_url``
-    - JSON dicts mapping ATS platform names (``greenhouse``, ``lever``, ``ashby``) to arrays
-    - Plain-text URL lists and bare-slug lists (when ``ats_platform`` is set)
-
-    Explicit URLs retain their own platform. The boolean is ``True`` only for
-    bare slugs that were expanded through ``ats_platform``.
-    """
+    """Extract seed URLs from plain text, JSON, CSV, or Markdown seed lists."""
 
     stripped_body = text.lstrip()
     if stripped_body.startswith(("[", "{")):
@@ -1005,15 +1168,23 @@ def _extract_seed_urls(
                     handled_platform_map = True
             if handled_platform_map:
                 return urls
-            for container_key in ("companies", "boards", "data", "items"):
+            for container_key in ("companies", "boards", "data", "items", "jobs"):
                 container = payload.get(container_key)
                 if isinstance(container, list):
                     return _urls_from_json_items(container, ats_platform)
+                if isinstance(container, Mapping):
+                    return _urls_from_json_items(list(container.values()), ats_platform)
+
+    loc_lower = (source_location or "").lower()
+    if loc_lower.endswith(".csv") or "," in (text.splitlines()[0] if text else "") or "source,token" in text[:400]:
+        csv_urls = _extract_csv_seed_urls(text, ats_platform)
+        if csv_urls is not None:
+            return csv_urls
 
     explicit = (_clean_url_token(match) for match in _URL_RE.findall(text))
     urls = [(url, False) for url in explicit if url]
 
-    if not ats_platform:
+    if not ats_platform or loc_lower.endswith(".md"):
         return urls
 
     template = _BOARD_URL_TEMPLATES[ats_platform]
@@ -1123,16 +1294,27 @@ async def _harvest_github_with_client(
 
         try:
             if location.startswith(("http://", "https://")):
-                response = await _get_with_retry(
-                    client,
-                    location,
-                    timeout=timeout,
-                    max_retries=max_retries,
-                    backoff_base=backoff_base,
-                    backoff_max=backoff_max,
-                    jitter=jitter,
-                )
-                response.raise_for_status()
+                try:
+                    response = await _get_with_retry(
+                        client,
+                        location,
+                        timeout=timeout,
+                        max_retries=max_retries,
+                        backoff_base=backoff_base,
+                        backoff_max=backoff_max,
+                        jitter=jitter,
+                    )
+                    response.raise_for_status()
+                except httpx.TransportError:
+                    api_url = _raw_github_api_fallback_url(location)
+                    if not api_url:
+                        raise
+                    response = await client.get(
+                        api_url,
+                        headers={"Accept": "application/vnd.github.raw+json"},
+                        timeout=timeout,
+                    )
+                    response.raise_for_status()
                 text = response.text[:max_bytes]
             else:
                 local_path = Path(location)
@@ -1145,7 +1327,7 @@ async def _harvest_github_with_client(
             )
             continue
 
-        urls = _extract_seed_urls(text, ats_platform)
+        urls = _extract_seed_urls(text, ats_platform, source_location=location)
         result.records_seen += len(urls)
 
         for url, used_platform_hint in urls:
@@ -1291,6 +1473,7 @@ async def harvest_all(
     wayback_include_numeric: bool | None = None,
     wayback_prefixes_per_run: int | None = None,
     wayback_prefix_cursor: int | None = None,
+    wayback_resume_keys: Mapping[str, str] | None = None,
     github_seed_sources: Iterable[Any] | None = None,
     search_provider: SearchProvider | None = None,
     search_queries: Iterable[str] | None = None,
@@ -1453,6 +1636,23 @@ async def harvest_all(
         if wayback_prefix_cursor is not None
         else _cfg_int(wb_cfg, "prefix_cursor", 0)
     )
+    wb_resume_keys: dict[str, str] = {}
+    if isinstance(wb_cfg.get("resume_keys"), Mapping):
+        wb_resume_keys.update(
+            {
+                str(k): str(v)
+                for k, v in wb_cfg["resume_keys"].items()
+                if isinstance(k, str) and isinstance(v, str) and v
+            }
+        )
+    if isinstance(wayback_resume_keys, Mapping):
+        wb_resume_keys.update(
+            {
+                str(k): str(v)
+                for k, v in wayback_resume_keys.items()
+                if isinstance(k, str) and isinstance(v, str) and v
+            }
+        )
     wb_delay = (
         request_delay_seconds
         if request_delay_seconds is not None
@@ -1512,6 +1712,7 @@ async def harvest_all(
                         include_numeric_prefixes=wb_include_numeric,
                         prefixes_per_run=wb_prefixes_per_run,
                         prefix_cursor=wb_cursor,
+                        initial_resume_keys=wb_resume_keys,
                         request_delay_seconds=max(0.0, wb_delay),
                         timeout=effective_timeout,
                         max_retries=effective_retries,

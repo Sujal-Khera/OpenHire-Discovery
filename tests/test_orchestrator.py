@@ -628,3 +628,219 @@ async def test_harvest_prioritizes_unvalidated_candidates_over_already_validated
         assert outcome.candidates_validated == 2
     finally:
         db.close()
+
+
+async def test_multi_track_user_profile_search_keeps_best_track_and_dedupes_export(
+    tmp_path,
+) -> None:
+    from openhire.models import load_user_profile
+
+    db = Database(":memory:")
+    try:
+        board_id = create_board(db, "sarvam", platform="lever")
+        intern_id = add_job(
+            db,
+            board_id,
+            "intern-1",
+            title="Backend Developer Intern",
+            description="We are looking for a summer intern to build Python, FastAPI, SQL, and REST APIs.",
+            locations=["Bengaluru, India"],
+            employment_type=None,
+        )
+        ai_id = add_job(
+            db,
+            board_id,
+            "ai-1",
+            title="AI Engineer",
+            description="Build generative AI agents with PyTorch, Python, FastAPI, and REST APIs.",
+            locations=["Hyderabad, India"],
+            employment_type="Full-time",
+        )
+        senior_id = add_job(
+            db,
+            board_id,
+            "senior-1",
+            title="Senior Backend Engineer",
+            description="Build Python and PyTorch systems.",
+            locations=["Bengaluru, India"],
+            employment_type="Full-time",
+        )
+
+        profile_cfg = load_user_profile("config/user_profile.yaml")
+        orchestrator = Orchestrator(
+            db,
+            {"matching": {"minimum_export_category": "possible_match"}},
+            link_verifier=FakeLinkVerifier(),
+        )
+
+        result = await orchestrator.search(
+            profile_cfg,
+            platforms=["lever"],
+            verify_links=False,
+            output_path=tmp_path / "multi-track.xlsx",
+        )
+
+        assert result.relevant_jobs == 2
+        assert "Backend Developer Intern" in result.matched_by_track
+        assert "AI / ML Python Engineer" in result.matched_by_track
+
+        intern_job = db.get_job(intern_id)
+        ai_job = db.get_job(ai_id)
+        senior_job = db.get_job(senior_id)
+        assert intern_job is not None and "[Track: Backend Developer Intern]" in (intern_job.match_reason or "")
+        assert intern_job.summary is not None
+        assert "Python" in intern_job.skills
+        assert ai_job is not None and "[Track: AI / ML Python Engineer]" in (ai_job.match_reason or "")
+        assert senior_job is not None and senior_job.match_category is MatchCategory.NOT_RELEVANT
+
+        wb = load_workbook(result.output_path)
+        rel_rows = list(wb["Relevant Jobs"].iter_rows(min_row=2, values_only=True))
+        assert len(rel_rows) == 2
+        assert {row[20] for row in rel_rows} == {
+            "Backend Developer Intern",
+            "AI / ML Python Engineer",
+        }
+    finally:
+        db.close()
+
+
+async def test_harvest_validate_pending_only_skips_upstream_and_interleaves() -> None:
+    db = Database(":memory:")
+    try:
+        db.upsert_candidate_board(make_candidate("pend-lev-1", platform="lever"))
+        db.upsert_candidate_board(make_candidate("pend-lev-2", platform="lever"))
+        db.upsert_candidate_board(make_candidate("pend-gh-1", platform="greenhouse"))
+        db.upsert_candidate_board(make_candidate("pend-ash-1", platform="ashby"))
+        create_board(db, "already-active", platform="lever", status=BoardStatus.ACTIVE)
+
+        called = False
+
+        async def exploding_harvester(**_kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("harvest_runner should not be called")
+
+        candidates = [
+            make_candidate("pend-lev-1", platform="lever"),
+            make_candidate("pend-gh-1", platform="greenhouse"),
+            make_candidate("pend-ash-1", platform="ashby"),
+        ]
+        validator = FakeValidator(
+            [
+                BoardValidationResult(
+                    candidate=c,
+                    board_status=BoardStatus.ACTIVE,
+                    validated_at=T1,
+                    board_url=c.candidate_url,
+                )
+                for c in candidates
+            ]
+        )
+        orchestrator = Orchestrator(
+            db,
+            {},
+            harvest_runner=exploding_harvester,
+            board_validator=validator,
+        )
+
+        outcome = await orchestrator.harvest(validate_pending_only=True, limit=3)
+
+        assert called is False
+        assert {c.ats_platform for c in validator.seen} == {"lever", "greenhouse", "ashby"}
+        assert outcome.candidates_found == 4
+        assert outcome.candidates_persisted == 0
+        assert outcome.candidates_validated == 3
+        assert outcome.sources == ("sqlite_backlog",)
+        assert outcome.registry_active_boards == 4
+        assert db.get_board_by_identifier("lever", "pend-lev-2").board_status is BoardStatus.PENDING_VALIDATION
+    finally:
+        db.close()
+
+
+async def test_poll_filters_by_regional_tier() -> None:
+    db = Database(":memory:")
+    try:
+        t1_id = create_board(db, "tier1", platform="lever", status=BoardStatus.ACTIVE)
+        t2_id = create_board(db, "tier2", platform="lever", status=BoardStatus.ACTIVE)
+        unclassified_id = create_board(db, "fresh", platform="lever", status=BoardStatus.ACTIVE)
+
+        db.update_board_polling_state(
+            t1_id,
+            last_polled_at=T0 - timedelta(days=2),
+            next_poll_at=T0,
+            metadata={"poll_tier": "target_region"},
+        )
+        db.update_board_polling_state(
+            t2_id,
+            last_polled_at=T0 - timedelta(days=8),
+            next_poll_at=T0,
+            metadata={"poll_tier": "other_region"},
+        )
+
+        engine = FakePollingEngine()
+        orchestrator = Orchestrator(db, {}, polling_engine=engine)
+
+        target_res = await orchestrator.poll(tier="target")
+        assert target_res.tier == "target"
+        assert {b.board_identifier for b in engine.calls[-1]} == {"tier1", "fresh"}
+
+        all_res = await orchestrator.poll(tier="all")
+        assert all_res.tier == "all"
+        assert {b.board_identifier for b in engine.calls[-1]} == {"tier1", "tier2", "fresh"}
+    finally:
+        db.close()
+
+
+async def test_harvest_persists_wayback_resume_keys_for_next_run() -> None:
+    db = Database(":memory:")
+    try:
+        from openhire.harvesting import HarvestReport, HarvestSourceResult
+
+        seen_settings: list[dict] = []
+
+        async def fake_harvester(*, platforms, sources, settings):
+            seen_settings.append(settings)
+            return HarvestReport(
+                source_results=[
+                    HarvestSourceResult(
+                        source_name="wayback",
+                        candidates=[],
+                        next_resume_keys={"*.keka.com/careers*": "NEXT_RK_2"},
+                    )
+                ],
+                candidates=[],
+            )
+
+        orch = Orchestrator(
+            db,
+            {},
+            harvest_runner=fake_harvester,
+            board_validator=FakeValidator([]),
+        )
+        await orch.harvest(platforms=["keka"])
+        await orch.harvest(platforms=["keka"])
+        assert seen_settings[1]["discovery"]["wayback"]["resume_keys"] == {
+            "*.keka.com/careers*": "NEXT_RK_2"
+        }
+    finally:
+        db.close()
+
+
+async def test_startup_jobs_excluded_by_default_and_registers_when_opted_in(tmp_path) -> None:
+    from openhire.discovery import DEFAULT_PLATFORMS
+    from openhire.orchestrator import _normalize_platforms
+
+    assert "startup_jobs" not in DEFAULT_PLATFORMS
+    assert "startup_jobs" not in _normalize_platforms(None)
+    assert "startup_jobs" in _normalize_platforms(["lever", "startup_jobs"])
+
+    db = Database(tmp_path / "sj.db")
+    try:
+        orch = Orchestrator(db, {})
+        # Explicit opt-in registers the virtual startup_jobs board even in backlog/poll flows.
+        await orch.poll(platforms=["startup_jobs"], limit=0)
+        boards = db.list_boards(ats_platform="startup_jobs")
+        assert len(boards) == 1
+        assert boards[0].board_identifier == "engineering"
+    finally:
+        db.close()

@@ -1,8 +1,4 @@
-"""V1 ATS adapters: Lever, Greenhouse, and Ashby.
-
-Only the three platforms required by ``masterplan.md`` Section 6 are exported.
-Workday and other providers are intentionally absent from V1.
-"""
+"""ATS adapters supported by OpenHire Discovery."""
 
 from .ashby import AshbyAdapter
 from .base import (
@@ -10,14 +6,28 @@ from .base import (
     BaseATSAdapter,
     FetchJobsResult,
 )
+from .direct_feeds import StartupJobsFeedAdapter
 from .greenhouse import GreenhouseAdapter
+from .keka import KekaAdapter
 from .lever import LeverAdapter
+from .recruitee import RecruiteeAdapter
+from .rippling import RipplingAdapter
+from .smartrecruiters import SmartRecruitersAdapter
+from .workable import WorkableAdapter
+from .zohorecruit import ZohoRecruitAdapter
 
 #: Adapter classes keyed by the platform identifier used in ``company_boards``.
 ADAPTER_CLASSES: dict[str, type[BaseATSAdapter]] = {
     LeverAdapter.platform: LeverAdapter,
     GreenhouseAdapter.platform: GreenhouseAdapter,
     AshbyAdapter.platform: AshbyAdapter,
+    WorkableAdapter.platform: WorkableAdapter,
+    SmartRecruitersAdapter.platform: SmartRecruitersAdapter,
+    RipplingAdapter.platform: RipplingAdapter,
+    RecruiteeAdapter.platform: RecruiteeAdapter,
+    ZohoRecruitAdapter.platform: ZohoRecruitAdapter,
+    KekaAdapter.platform: KekaAdapter,
+    StartupJobsFeedAdapter.platform: StartupJobsFeedAdapter,
 }
 
 __all__ = [
@@ -27,5 +37,12 @@ __all__ = [
     "BaseATSAdapter",
     "FetchJobsResult",
     "GreenhouseAdapter",
+    "KekaAdapter",
     "LeverAdapter",
+    "RecruiteeAdapter",
+    "RipplingAdapter",
+    "SmartRecruitersAdapter",
+    "StartupJobsFeedAdapter",
+    "WorkableAdapter",
+    "ZohoRecruitAdapter",
 ]

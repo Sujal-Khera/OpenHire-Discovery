@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import html
 import random
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -70,6 +71,7 @@ class FetchJobsResult:
     error_status: BoardStatus | None = None
     raw_count: int = 0
     skipped_count: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def as_str(value: Any) -> str | None:
@@ -143,6 +145,8 @@ def parse_iso_datetime(value: Any) -> datetime | None:
         text = value.strip()
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
+        elif text.endswith(" UTC"):
+            text = text[:-4] + "+00:00"
         try:
             parsed = datetime.fromisoformat(text)
         except ValueError:
@@ -233,6 +237,200 @@ def as_str_list(value: Any) -> list[str]:
     return dedupe_strings(texts)
 
 
+_SUMMARY_BOILERPLATE_HEADINGS = frozenset(
+    {
+        "about us",
+        "about the company",
+        "about the team",
+        "about the role",
+        "about this role",
+        "company overview",
+        "who we are",
+        "the role",
+        "role overview",
+        "role summary",
+        "job description",
+        "job summary",
+        "overview",
+        "description",
+        "responsibilities",
+        "key responsibilities",
+        "qualifications",
+        "requirements",
+        "minimum qualifications",
+        "preferred qualifications",
+        "what you'll do",
+        "what you will do",
+        "what we're looking for",
+        "what you bring",
+        "why join us",
+        "benefits",
+        "perks",
+        "compensation",
+    }
+)
+_SUMMARY_EEO_MARKERS = (
+    "equal opportunity employer",
+    "without regard to race",
+    "we are an equal opportunity",
+    "diverse workforce",
+    "reasonable accommodation",
+    "e-verify",
+    "beware of recruitment fraud",
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+_CANONICAL_SKILL_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Python", ("python",)),
+    ("FastAPI", ("fastapi", "fast api")),
+    ("Django", ("django",)),
+    ("Flask", ("flask",)),
+    ("SQL", ("sql", "structured query language")),
+    ("PostgreSQL", ("postgresql", "postgres", "psql")),
+    ("MySQL", ("mysql",)),
+    ("SQLite", ("sqlite",)),
+    ("REST APIs", ("rest apis", "rest api", "restful apis", "restful api")),
+    ("GraphQL", ("graphql",)),
+    ("gRPC", ("grpc",)),
+    ("Git", ("git", "github", "gitlab")),
+    ("Docker", ("docker",)),
+    ("Kubernetes", ("kubernetes", "k8s")),
+    ("Pandas", ("pandas",)),
+    ("NumPy", ("numpy",)),
+    ("PyTorch", ("pytorch",)),
+    ("TensorFlow", ("tensorflow",)),
+    ("Scikit-learn", ("scikit-learn", "scikit learn", "sklearn")),
+    ("Playwright", ("playwright",)),
+    ("ETL", ("etl", "extract transform load")),
+    ("Airflow", ("airflow", "apache airflow")),
+    ("Spark", ("apache spark", "pyspark", "spark")),
+    ("Kafka", ("kafka", "apache kafka")),
+    ("Redis", ("redis",)),
+    ("AWS", ("aws", "amazon web services")),
+    ("GCP", ("gcp", "google cloud", "google cloud platform")),
+    ("Azure", ("azure", "microsoft azure")),
+    ("Linux", ("linux", "unix")),
+    ("CI/CD", ("ci/cd", "cicd", "ci cd")),
+    ("Java", ("java",)),
+    ("Go", ("golang",)),
+    ("TypeScript", ("typescript",)),
+    ("JavaScript", ("javascript",)),
+    ("React", ("react", "react.js", "reactjs")),
+    ("Node.js", ("node.js", "nodejs", "node js")),
+    ("C++", ("c++", "cpp")),
+    ("C#", ("c#", "csharp", "c sharp")),
+    ("Terraform", ("terraform",)),
+)
+_SKILL_COMPILED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (
+        canonical,
+        re.compile(
+            r"(?<![a-z0-9])(?:"
+            + "|".join(re.escape(alias.casefold()) for alias in aliases)
+            + r")(?![a-z0-9+#])",
+            re.IGNORECASE,
+        ),
+    )
+    for canonical, aliases in _CANONICAL_SKILL_SPECS
+)
+
+
+def extract_job_summary(
+    description: str | None,
+    *,
+    title: str | None = None,
+    max_chars: int = 300,
+) -> str | None:
+    """Extract 1-2 clean plain-text sentences summarizing a job description."""
+
+    if not description or not description.strip():
+        return None
+
+    title_folded = " ".join((title or "").casefold().split())
+    sentences: list[str] = []
+
+    for raw_line in description.splitlines():
+        line = raw_line.strip().lstrip("•-*").strip()
+        if not line:
+            continue
+        collapsed = " ".join(line.split())
+        folded = collapsed.casefold().rstrip(":")
+        if not folded:
+            continue
+        if folded in _SUMMARY_BOILERPLATE_HEADINGS or folded == title_folded:
+            continue
+        if any(marker in folded for marker in _SUMMARY_EEO_MARKERS):
+            continue
+        # Skip pure section headers (short lines without sentence punctuation).
+        if collapsed.endswith(":") and len(collapsed) < 80:
+            continue
+        if len(collapsed) < 25 and not collapsed.endswith((".", "!", "?")):
+            continue
+
+        for sentence in _SENTENCE_SPLIT_RE.split(collapsed):
+            cleaned = sentence.strip()
+            if not cleaned:
+                continue
+            cleaned_folded = cleaned.casefold()
+            if cleaned_folded.rstrip(":") in _SUMMARY_BOILERPLATE_HEADINGS:
+                continue
+            if any(marker in cleaned_folded for marker in _SUMMARY_EEO_MARKERS):
+                continue
+            sentences.append(cleaned)
+            if len(sentences) >= 2 or sum(len(s) for s in sentences) >= max_chars:
+                break
+        if len(sentences) >= 2 or sum(len(s) for s in sentences) >= max_chars:
+            break
+
+    if not sentences:
+        return None
+
+    combined = sentences[0]
+    if len(sentences) > 1 and len(combined) < max_chars - 20:
+        candidate = f"{combined} {sentences[1]}"
+        if len(candidate) <= max_chars:
+            combined = candidate
+
+    if len(combined) > max_chars:
+        clipped = combined[: max(1, max_chars - 3)].rsplit(" ", 1)[0].rstrip(",;:-")
+        combined = f"{clipped or combined[: max(1, max_chars - 3)]}..."
+    return combined or None
+
+
+def extract_job_skills(
+    title: str | None,
+    description: str | None,
+    *,
+    extra_skills: Iterable[str] = (),
+) -> list[str]:
+    """Extract technical skill names mentioned in job title or description."""
+
+    haystack = " ".join(part for part in (title or "", description or "") if part).strip()
+    if not haystack:
+        return []
+
+    found: list[str] = []
+    seen_lower: set[str] = set()
+    for canonical, pattern in _SKILL_COMPILED:
+        if pattern.search(haystack) is not None:
+            found.append(canonical)
+            seen_lower.add(canonical.casefold())
+
+    for skill in extra_skills:
+        cleaned = as_str(skill)
+        if not cleaned or cleaned.casefold() in seen_lower:
+            continue
+        pattern = re.compile(
+            rf"(?<![a-z0-9]){re.escape(cleaned)}(?![a-z0-9+#])",
+            re.IGNORECASE,
+        )
+        if pattern.search(haystack) is not None:
+            found.append(cleaned)
+            seen_lower.add(cleaned.casefold())
+
+    return found
+
+
 class BaseATSAdapter(ABC):
     """Shared contract from masterplan Section 6.5."""
 
@@ -251,6 +449,8 @@ class BaseATSAdapter(ABC):
         jitter: float = 0.25,
         user_agent: str = DEFAULT_USER_AGENT,
         follow_redirects: bool = True,
+        priority_regions: Iterable[str] | None = None,
+        lazy_detail_threshold: int = 25,
     ) -> None:
         self.timeout = timeout
         self.max_retries = max(0, max_retries)
@@ -259,6 +459,87 @@ class BaseATSAdapter(ABC):
         self.jitter = max(0.0, jitter)
         self.user_agent = user_agent
         self.follow_redirects = follow_redirects
+        self.priority_regions: tuple[str, ...] = tuple(
+            str(region).strip()
+            for region in (priority_regions or ())
+            if isinstance(region, str) and region.strip()
+        )
+        self.lazy_detail_threshold = max(0, int(lazy_detail_threshold))
+        self._priority_profile_cache: Any = None
+
+    def _job_matches_priority_regions(self, job: NormalizedJob) -> bool:
+        """Return True if ``job`` matches configured ``priority_regions``."""
+
+        if not self.priority_regions:
+            return True
+        if self._priority_profile_cache is None:
+            from ..models import SearchProfile
+
+            self._priority_profile_cache = SearchProfile(
+                role="priority_region",
+                locations=list(self.priority_regions),
+            )
+        from ..matching import _evaluate_location
+
+        return bool(_evaluate_location(job, self._priority_profile_cache).matched)
+
+    async def _fetch_details_lazily(
+        self,
+        raw_jobs: list[dict[str, Any]],
+        candidate: CandidateBoard,
+        detail_url_fn: Any,
+        client: httpx.AsyncClient,
+        *,
+        detail_concurrency: int = 2,
+    ) -> list[dict[str, Any]]:
+        """Enrich full payloads for small boards or priority-region postings."""
+
+        if not raw_jobs:
+            return raw_jobs
+
+        fetch_all = len(raw_jobs) <= self.lazy_detail_threshold
+        target_indices: list[int] = []
+        for idx, raw_job in enumerate(raw_jobs):
+            if fetch_all:
+                target_indices.append(idx)
+                continue
+            try:
+                prelim = self.normalize_job(raw_job, board=candidate)
+            except Exception:  # noqa: BLE001
+                continue
+            if self._job_matches_priority_regions(prelim):
+                target_indices.append(idx)
+
+        if not target_indices:
+            if not fetch_all:
+                return [{**item, "_openhire_lazy_list_only": True} for item in raw_jobs]
+            return raw_jobs
+
+        target_set = set(target_indices)
+        enriched = [
+            dict(item)
+            if (fetch_all or idx in target_set)
+            else {**item, "_openhire_lazy_list_only": True}
+            for idx, item in enumerate(raw_jobs)
+        ]
+        semaphore = asyncio.Semaphore(max(1, detail_concurrency))
+
+        async def enrich_one(index: int) -> None:
+            url = detail_url_fn(candidate, enriched[index])
+            if not url:
+                return
+            async with semaphore:
+                try:
+                    detail_payload, _ = await self._request_json(url, client=client)
+                except Exception:  # noqa: BLE001 - preserve list record on detail error
+                    return
+            if isinstance(detail_payload, Mapping):
+                merged = dict(enriched[index])
+                merged.update(detail_payload)
+                enriched[index] = merged
+
+        await asyncio.gather(*(enrich_one(idx) for idx in target_indices))
+        return enriched
 
     # ------------------------------------------------------------------
     # Identity and URLs
@@ -350,13 +631,13 @@ class BaseATSAdapter(ABC):
     # Network policy
     # ------------------------------------------------------------------
 
-    async def _request_json(
+    async def _request_response(
         self,
         url: str,
         *,
         client: httpx.AsyncClient,
-    ) -> tuple[Any, int]:
-        """Request JSON with bounded retries, backoff, jitter, and 429 handling."""
+    ) -> tuple[httpx.Response, int]:
+        """Execute GET with bounded retries, backoff, jitter, and HTTP classification."""
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -417,19 +698,41 @@ class BaseATSAdapter(ABC):
                     board_status=BoardStatus.UNSUPPORTED,
                 )
 
-            try:
-                return response.json(), status
-            except ValueError as exc:
-                raise ATSAdapterError(
-                    "Response body is not valid JSON",
-                    http_status=status,
-                    board_status=BoardStatus.UNSUPPORTED,
-                ) from exc
+            return response, status
 
         raise ATSAdapterError(
             "Request failed",
             board_status=BoardStatus.TEMPORARILY_UNAVAILABLE,
         )
+
+    async def _request_text(
+        self,
+        url: str,
+        *,
+        client: httpx.AsyncClient,
+    ) -> tuple[str, int]:
+        """Request plain text/HTML using the shared retry and error policy."""
+
+        response, status = await self._request_response(url, client=client)
+        return response.text, status
+
+    async def _request_json(
+        self,
+        url: str,
+        *,
+        client: httpx.AsyncClient,
+    ) -> tuple[Any, int]:
+        """Request JSON with bounded retries, backoff, jitter, and 429 handling."""
+
+        response, status = await self._request_response(url, client=client)
+        try:
+            return response.json(), status
+        except ValueError as exc:
+            raise ATSAdapterError(
+                "Response body is not valid JSON",
+                http_status=status,
+                board_status=BoardStatus.UNSUPPORTED,
+            ) from exc
 
     def _retry_delay(
         self, attempt: int, *, retry_after: float | None = None

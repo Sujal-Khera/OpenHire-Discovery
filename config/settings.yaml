@@ -138,6 +138,18 @@ discovery:
         repository_url: "https://github.com/Riley-Dorrington/job-board-aggregator"
         license: MIT
         ats_platform: lever
+      - raw_url: "https://raw.githubusercontent.com/yuvrajtiwary-bitmesraece/earlybird/main/src/main/resources/boards/seed-boards.csv"
+        repository_url: "https://github.com/yuvrajtiwary-bitmesraece/earlybird"
+        license: MIT
+        collection_date: "2026-12-07"
+      - raw_url: "https://raw.githubusercontent.com/yuvrajtiwary-bitmesraece/earlybird/main/src/main/resources/boards/discovered-boards.csv"
+        repository_url: "https://github.com/yuvrajtiwary-bitmesraece/earlybird"
+        license: MIT
+        collection_date: "2026-12-07"
+      - raw_url: "https://raw.githubusercontent.com/vishnunandan555/internscan/main/data/in/jobs.json"
+        repository_url: "https://github.com/vishnunandan555/internscan"
+        license: MIT
+        collection_date: "2026-12-07"
 
   # Source D: Optional supplementary search. Disabled by default.
   search_engine:
@@ -168,6 +180,7 @@ polling:
   # Suggested initial intervals from masterplan Section 7.4.
   active_interval_hours: 12
   normal_interval_hours: 24
+  non_priority_interval_hours: 168
   empty_interval_hours: 60
   failure_backoff_base_hours: 6
   failure_backoff_max_hours: 168
@@ -175,6 +188,21 @@ polling:
   max_boards_per_run: 500
   per_host_concurrency: 2
   request_batch_size: 25
+  priority_regions:
+    - India
+    - Bengaluru
+    - Bangalore
+    - Hyderabad
+    - Pune
+    - Chennai
+    - Gurugram
+    - Gurgaon
+    - Noida
+    - Mumbai
+    - Kolkata
+    - APAC
+    - Remote India
+    - Remote Global
 
 matching:
   categories:
@@ -188,6 +216,18 @@ matching:
   possible_threshold: 0.60
   weak_threshold: 0.30
   minimum_export_category: possible_match
+
+llm_judge:
+  enabled: true
+  provider: ollama
+  model: "qwen3.5:2b"
+  endpoint: "http://localhost:11434"
+  timeout_seconds: 60
+  max_candidates: 300
+  rescue_min_score: 0.42
+  concurrency: 1
+  think: false
+  description_max_chars: 2600
 
 application_links:
   verification_method: httpx

@@ -504,5 +504,67 @@ async def test_unexpected_adapter_exception_is_isolated() -> None:
         assert failed.board_status is BoardStatus.TEMPORARILY_UNAVAILABLE
         assert "adapter exploded" in (failed.error or "")
         assert db.count_jobs(company_board_id=healthy.id) == 1
+        polled_job = db.list_jobs(company_board_id=healthy.id)[0]
+        assert polled_job.job_status == "active"
+    finally:
+        db.close()
+
+
+async def test_two_tier_regional_polling_schedules_and_tags_metadata() -> None:
+    db = Database(":memory:")
+    try:
+        india_board = create_board(db, "india-co")
+        global_board = create_board(db, "global-co")
+        other_board = create_board(db, "berlin-co")
+        france_board = create_board(db, "france-co")
+        empty_board = create_board(db, "empty-co")
+
+        payloads = {
+            "india-co": [lever_job("j1", "Backend Engineer", location="Bengaluru, India")],
+            "global-co": [lever_job("j2", "Python Engineer", location="Remote, Global")],
+            "berlin-co": [lever_job("j3", "Backend Engineer", location="Berlin, Germany")],
+            "france-co": [lever_job("j4", "Engineer", location="Anywhere in France")],
+            "empty-co": [],
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            slug = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(200, json=payloads[slug])
+
+        engine = build_engine(
+            db,
+            active_interval_hours=12.0,
+            normal_interval_hours=24.0,
+            non_priority_interval_hours=168.0,
+            empty_interval_hours=60.0,
+        )
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            report = await engine.poll_boards(
+                [india_board, global_board, other_board, france_board, empty_board],
+                now=T0,
+                client=client,
+            )
+
+        by_ident = {res.board_identifier: res for res in report.results}
+        assert by_ident["india-co"].poll_tier == "target_region"
+        assert by_ident["global-co"].poll_tier == "target_region"
+        assert by_ident["berlin-co"].poll_tier == "other_region"
+        assert by_ident["france-co"].poll_tier == "other_region"
+        assert by_ident["empty-co"].poll_tier == "empty"
+        assert report.tier_counts == {
+            "target_region": 2,
+            "other_region": 2,
+            "empty": 1,
+        }
+
+        assert db.get_board(india_board.id).next_poll_at == T0 + timedelta(hours=12)
+        assert db.get_board(india_board.id).metadata.get("poll_tier") == "target_region"
+        assert db.get_board(global_board.id).next_poll_at == T0 + timedelta(hours=12)
+        assert db.get_board(other_board.id).next_poll_at == T0 + timedelta(hours=168)
+        assert db.get_board(other_board.id).metadata.get("poll_tier") == "other_region"
+        assert db.get_board(france_board.id).next_poll_at == T0 + timedelta(hours=168)
+        assert db.get_board(empty_board.id).next_poll_at == T0 + timedelta(hours=60)
+        assert db.get_board(empty_board.id).metadata.get("poll_tier") == "empty"
     finally:
         db.close()

@@ -480,3 +480,96 @@ async def test_verify_jobs_returns_one_result_per_job() -> None:
     assert all(
         check.application_status is ApplicationLinkStatus.VERIFIED for check in checks
     )
+
+
+async def test_custom_greenhouse_gh_jid_handles_bot_blocked_corporate_frontend() -> None:
+    rubrik_url = "https://www.rubrik.com/company/careers/departments/job.2146030?gh_jid=2146030"
+    job = make_job(
+        application_url=rubrik_url,
+        job_posting_url=rubrik_url,
+        job_title="Software Engineer",
+    )
+
+    def handler_403(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text="Cloudflare challenge")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler_403)) as client:
+        check = await build_verifier().verify(
+            job, ats_platform="greenhouse", client=client
+        )
+
+    assert check.application_status is ApplicationLinkStatus.SAME_PAGE_APPLICATION
+    assert check.application_url_type is ApplicationUrlType.SAME_PAGE
+    assert check.http_status == 403
+    assert check.application_url == rubrik_url
+
+    def handler_404(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text="Not found")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler_404)) as client:
+        dead_check = await build_verifier().verify(
+            job, ats_platform="greenhouse", client=client
+        )
+    assert dead_check.application_status is ApplicationLinkStatus.UNAVAILABLE
+
+
+async def test_smartrecruiters_and_zohorecruit_official_200_are_verified() -> None:
+    sr_url = "https://jobs.smartrecruiters.com/AcmeCo/744000123"
+    sr_job = make_job(
+        application_url=sr_url,
+        job_posting_url=sr_url,
+        job_title="Backend Developer",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body><main>Job details loaded via JS</main></body></html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        sr_check = await build_verifier().verify(
+            sr_job, ats_platform="smartrecruiters", client=client
+        )
+        assert sr_check.application_status is ApplicationLinkStatus.SAME_PAGE_APPLICATION
+
+        zr_url = "https://cheq.zohorecruit.in/jobs/Careers/99100"
+        zr_job = make_job(
+            application_url=zr_url,
+            job_posting_url=zr_url,
+            job_title="SDE Intern",
+        )
+        zr_check = await build_verifier().verify(
+            zr_job, ats_platform="zohorecruit", client=client
+        )
+        assert zr_check.application_status is ApplicationLinkStatus.SAME_PAGE_APPLICATION
+
+
+async def test_smartrecruiters_oga_true_200_and_403_fallback_classify_as_same_page() -> None:
+    posting = "https://jobs.smartrecruiters.com/BoschGroup/744000164-backend-engineer"
+    oga_url = f"{posting}?oga=true"
+    job = make_job(
+        application_url=oga_url,
+        job_posting_url=posting,
+        job_title="Backend Engineer",
+    )
+
+    def direct_200_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body><h1>Backend Engineer</h1></body></html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(direct_200_handler)) as client:
+        check_200 = await build_verifier().verify(job, ats_platform="smartrecruiters", client=client)
+    assert check_200.application_status is ApplicationLinkStatus.SAME_PAGE_APPLICATION
+    assert check_200.application_url == oga_url
+
+    def oga_403_fallback_200_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oga=true" in url:
+            return httpx.Response(403, text="Forbidden")
+        return httpx.Response(200, text="<html><body><main>Job details</main></body></html>")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(oga_403_fallback_200_handler)) as client:
+        check_fallback = await build_verifier().verify(
+            job, ats_platform="smartrecruiters", client=client
+        )
+    assert check_fallback.application_status is ApplicationLinkStatus.SAME_PAGE_APPLICATION
+    assert check_fallback.http_status == 200
+    assert check_fallback.application_url == oga_url
+    assert check_fallback.final_url == posting

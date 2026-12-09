@@ -14,17 +14,29 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from .application_links import ApplicationLinkVerifier
+from .ats.base import extract_job_skills, extract_job_summary
 from .board_validator import BoardValidationResult, BoardValidator
 from .database import POLLABLE_BOARD_STATUSES, Database
-from .discovery import SUPPORTED_PLATFORMS, is_valid_board_identifier
+from .discovery import DEFAULT_PLATFORMS, SUPPORTED_PLATFORMS, is_valid_board_identifier
 from .excel_exporter import DEFAULT_FILENAME_PATTERN, ExcelExporter
 from .harvesting import HarvestReport, harvest_all, load_settings
-from .matching import MatchingEngine
+from .llm_judge import (
+    CACHE_RAW_DATA_KEY,
+    LLMJudgeReport,
+    LLMJudgeSettings,
+    OllamaJudge,
+)
+from .matching import (
+    INDIA_CITY_GROUPS,
+    MatchingEngine,
+    _location_groups,
+    detect_foreign_currency_region,
+)
 from .models import (
     ApplicationLinkCheck,
     ApplicationLinkStatus,
@@ -35,6 +47,10 @@ from .models import (
     NormalizedJob,
     SearchProfile,
     SearchRun,
+    UserProfileConfig,
+    build_search_profiles,
+    load_ignored_urls,
+    normalize_ignored_url,
     utc_now,
 )
 from .polling import PollRunReport, PollingEngine
@@ -95,7 +111,7 @@ def _normalize_platforms(
     platforms: Iterable[str] | str | None,
 ) -> tuple[str, ...]:
     if platforms is None:
-        return tuple(SUPPORTED_PLATFORMS)
+        return tuple(DEFAULT_PLATFORMS)
     if isinstance(platforms, str):
         raw: Iterable[str] = platforms.split(",")
     else:
@@ -113,9 +129,9 @@ def _normalize_platforms(
     if unknown:
         raise ValueError(
             f"Unsupported ATS platform(s): {', '.join(unknown)}. "
-            f"V1 supports {', '.join(SUPPORTED_PLATFORMS)}."
+            f"Supported ATS platforms: {', '.join(SUPPORTED_PLATFORMS)}."
         )
-    return selected or tuple(SUPPORTED_PLATFORMS)
+    return selected or tuple(DEFAULT_PLATFORMS)
 
 
 def _coerce_category(value: MatchCategory | str | None) -> MatchCategory | None:
@@ -193,6 +209,7 @@ class PollRunResult:
     platforms: tuple[str, ...]
     force: bool
     status: str
+    tier: str = "all"
 
     @property
     def run_id(self) -> int | None:
@@ -213,6 +230,7 @@ class PollRunResult:
                 "selected_boards": self.selected_boards,
                 "platforms": list(self.platforms),
                 "force": self.force,
+                "tier": self.tier,
                 "status": self.status,
                 "duration_seconds": round(self.duration_seconds, 3),
             }
@@ -227,7 +245,7 @@ class SearchRunResult:
     run_id: int
     started_at: datetime
     completed_at: datetime
-    profile: SearchProfile
+    profile: SearchProfile | UserProfileConfig
     platforms: tuple[str, ...]
     boards_considered: int
     jobs_considered: int
@@ -241,13 +259,15 @@ class SearchRunResult:
     output_path: str
     status: str
     poll_report: dict[str, Any] | None = None
+    matched_by_track: dict[str, int] = field(default_factory=dict)
+    llm_judge: dict[str, Any] | None = None
 
     @property
     def duration_seconds(self) -> float:
         return max(0.0, (self.completed_at - self.started_at).total_seconds())
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "mode": "search",
             "run_id": self.run_id,
             "started_at": self.started_at.isoformat(),
@@ -270,6 +290,11 @@ class SearchRunResult:
             "status": self.status,
             "poll_report": self.poll_report,
         }
+        if self.matched_by_track:
+            payload["matched_by_track"] = dict(self.matched_by_track)
+        if self.llm_judge is not None:
+            payload["llm_judge"] = dict(self.llm_judge)
+        return payload
 
 
 class Orchestrator:
@@ -394,6 +419,40 @@ class Orchestrator:
     # Mode A: harvest
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _interleave_candidates(
+        candidates: Sequence[CandidateBoard],
+    ) -> list[CandidateBoard]:
+        """Prioritize local seeds first, then round-robin evenly by ATS platform."""
+
+        def _is_local_seed(candidate: CandidateBoard) -> bool:
+            src = candidate.metadata.get("seed_source")
+            return isinstance(src, str) and not src.startswith(
+                ("http://", "https://")
+            )
+
+        local_first = [c for c in candidates if _is_local_seed(c)]
+        others = [c for c in candidates if not _is_local_seed(c)]
+
+        by_platform: dict[str, list[CandidateBoard]] = {}
+        for candidate in others:
+            by_platform.setdefault(candidate.ats_platform.lower(), []).append(
+                candidate
+            )
+        interleaved: list[CandidateBoard] = []
+        platform_queues = list(by_platform.values())
+        index = 0
+        while True:
+            added = False
+            for queue in platform_queues:
+                if index < len(queue):
+                    interleaved.append(queue[index])
+                    added = True
+            if not added:
+                break
+            index += 1
+        return [*local_first, *interleaved]
+
     def _select_candidates_for_validation(
         self,
         valid_candidates: Sequence[CandidateBoard],
@@ -423,58 +482,81 @@ class Orchestrator:
             if (c.ats_platform.lower(), c.board_identifier) not in pending_keys
         ]
 
-        def _is_local_seed(candidate: CandidateBoard) -> bool:
-            src = candidate.metadata.get("seed_source")
-            return isinstance(src, str) and not src.startswith(
-                ("http://", "https://")
-            )
-
-        local_first = [c for c in unvalidated if _is_local_seed(c)]
-        other_unvalidated = [c for c in unvalidated if not _is_local_seed(c)]
-
-        # Round-robin across platforms so a bounded --limit validates Lever,
-        # Greenhouse, and Ashby evenly rather than exhausting on one platform.
-        by_platform: dict[str, list[CandidateBoard]] = {}
-        for candidate in other_unvalidated:
-            by_platform.setdefault(candidate.ats_platform.lower(), []).append(
-                candidate
-            )
-        interleaved: list[CandidateBoard] = []
-        platform_queues = list(by_platform.values())
-        index = 0
-        while True:
-            added = False
-            for queue in platform_queues:
-                if index < len(queue):
-                    interleaved.append(queue[index])
-                    added = True
-            if not added:
-                break
-            index += 1
-
-        ordered = [*local_first, *interleaved, *already_validated]
+        ordered = [
+            *self._interleave_candidates(unvalidated),
+            *already_validated,
+        ]
         return ordered[: max(0, limit)]
 
+    def _select_pending_backlog(
+        self,
+        platforms: Sequence[str],
+        limit: int | None,
+    ) -> tuple[int, list[CandidateBoard]]:
+        """Select already-persisted ``pending_validation`` rows stratified across a-z."""
+
+        platform_set = set(platforms)
+        all_pending = [
+            board
+            for board in self.database.list_boards_stratified(
+                status=BoardStatus.PENDING_VALIDATION,
+                platforms=platform_set,
+            )
+            if is_valid_board_identifier(board.board_identifier)
+        ]
+        total_pending = len(all_pending)
+        if limit is not None and limit <= 0:
+            return total_pending, []
+
+        selected = all_pending[: max(0, limit)] if limit is not None else all_pending
+        candidates = [
+            CandidateBoard(
+                ats_platform=board.ats_platform,
+                board_identifier=board.board_identifier,
+                candidate_url=board.board_url,
+                discovery_source=board.discovery_source or "sqlite_backlog",
+                source_url=board.source_url,
+                source_timestamp=board.source_timestamp,
+                discovered_at=board.first_discovered_at,
+                metadata=dict(board.metadata),
+            )
+            for board in selected
+        ]
+        return total_pending, candidates
+
     def _settings_with_prefix_cursor(self) -> dict[str, Any]:
-        """Inject persisted prefix-bucket cursors from the latest harvest run."""
+        """Inject persisted prefix-bucket cursors & Wayback resumeKeys from latest harvest."""
 
         runtime_settings = dict(self.settings)
         latest = self.database.get_latest_search_run("harvest")
-        prev_cursor = (
-            latest.summary.get("next_prefix_cursor")
+        latest_summary = (
+            latest.summary
             if latest is not None and isinstance(latest.summary, Mapping)
             else None
         )
-        if not isinstance(prev_cursor, Mapping):
+        if latest_summary is None:
             return runtime_settings
 
         discovery = dict(_section(runtime_settings, "discovery"))
-        for source_key in ("common_crawl", "wayback"):
-            cursor_val = prev_cursor.get(source_key)
-            if isinstance(cursor_val, int):
-                source_cfg = dict(_section(discovery, source_key))
-                source_cfg.setdefault("prefix_cursor", cursor_val)
-                discovery[source_key] = source_cfg
+        prev_cursor = latest_summary.get("next_prefix_cursor")
+        if isinstance(prev_cursor, Mapping):
+            for source_key in ("common_crawl", "wayback"):
+                cursor_val = prev_cursor.get(source_key)
+                if isinstance(cursor_val, int):
+                    source_cfg = dict(_section(discovery, source_key))
+                    source_cfg.setdefault("prefix_cursor", cursor_val)
+                    discovery[source_key] = source_cfg
+
+        prev_resume_keys = latest_summary.get("wayback_resume_keys")
+        if isinstance(prev_resume_keys, Mapping):
+            wb_cfg = dict(_section(discovery, "wayback"))
+            merged_resume = dict(wb_cfg.get("resume_keys") or {})
+            for pat, token in prev_resume_keys.items():
+                if isinstance(pat, str) and isinstance(token, str) and token:
+                    merged_resume.setdefault(pat, token)
+            wb_cfg["resume_keys"] = merged_resume
+            discovery["wayback"] = wb_cfg
+
         runtime_settings["discovery"] = discovery
         return runtime_settings
 
@@ -483,12 +565,81 @@ class Orchestrator:
         *,
         platforms: Iterable[str] | str | None = None,
         limit: int | None = None,
+        validate_pending_only: bool = False,
     ) -> HarvestRunResult:
         """Harvest candidates, validate live boards, and persist a run."""
 
         selected_platforms = _normalize_platforms(platforms)
-        sources = self._discovery_sources()
         started_at = utc_now()
+
+        if "startup_jobs" in selected_platforms:
+            self._ensure_startup_jobs_board()
+
+        if validate_pending_only:
+            sources: tuple[str, ...] = ("sqlite_backlog",)
+            total_pending, selected_candidates = self._select_pending_backlog(
+                selected_platforms, limit
+            )
+            validation_results = await self.board_validator.validate_candidates(
+                selected_candidates
+            )
+            for result in validation_results:
+                self._persist_validation_result(result)
+
+            completed_at = utc_now()
+            status_counts = Counter(
+                result.board_status.value for result in validation_results
+            )
+            summary = {
+                "platforms": list(selected_platforms),
+                "sources": list(sources),
+                "validate_pending_only": True,
+                "candidates_found": total_pending,
+                "candidates_persisted": 0,
+                "candidates_validated": len(validation_results),
+                "validation_status_counts": dict(status_counts),
+                "source_candidates": {"sqlite_backlog": total_pending},
+                "source_records": {"sqlite_backlog": total_pending},
+                "errors": {},
+            }
+            run_id = self.database.record_search_run(
+                SearchRun(
+                    search_type="harvest",
+                    discovery_source="sqlite_backlog",
+                    ats_platform=",".join(selected_platforms),
+                    started_at=started_at,
+                    completed_at=completed_at,
+                    candidate_boards_found=total_pending,
+                    boards_validated=len(validation_results),
+                    failed_requests=0,
+                    status="completed",
+                    summary=summary,
+                )
+            )
+            return HarvestRunResult(
+                run_id=run_id,
+                started_at=started_at,
+                completed_at=completed_at,
+                platforms=selected_platforms,
+                sources=sources,
+                candidates_found=total_pending,
+                candidates_persisted=0,
+                candidates_validated=len(validation_results),
+                validation_status_counts=dict(status_counts),
+                source_candidates={"sqlite_backlog": total_pending},
+                source_records={"sqlite_backlog": total_pending},
+                errors={},
+                registry_boards=self.database.count_boards(),
+                registry_active_boards=self.database.count_boards(
+                    status="active"
+                ),
+                registry_empty_boards=self.database.count_boards(
+                    status="empty"
+                ),
+                status="completed",
+            )
+
+        sources = self._discovery_sources()
 
         report = await self.harvest_runner(
             platforms=selected_platforms,
@@ -496,13 +647,15 @@ class Orchestrator:
             settings=self._settings_with_prefix_cursor(),
         )
 
-        # Filter out invalid slugs before persisting or hitting live APIs, and
-        # persist every valid deduplicated candidate so provenance survives even
-        # when a bounded validation sample is used.
+        # Filter out invalid slugs and platforms outside --ats before persisting
+        # or hitting live APIs, and persist every valid deduplicated candidate so
+        # provenance survives even when a bounded validation sample is used.
+        selected_platform_set = set(selected_platforms)
         valid_candidates = [
             candidate
             for candidate in report.candidates
-            if is_valid_board_identifier(candidate.board_identifier)
+            if candidate.ats_platform.lower() in selected_platform_set
+            and is_valid_board_identifier(candidate.board_identifier)
         ]
         persisted: set[tuple[str, str]] = set()
         for candidate in valid_candidates:
@@ -529,6 +682,7 @@ class Orchestrator:
 
         prefixes_used = dict(getattr(report, "prefixes_by_source", {}) or {})
         next_prefix_cursor = dict(getattr(report, "next_prefix_cursor", {}) or {})
+        wayback_resume_keys = dict(getattr(report, "wayback_resume_keys", {}) or {})
 
         summary = {
             "platforms": list(selected_platforms),
@@ -541,6 +695,7 @@ class Orchestrator:
             "source_records": report.records_by_source,
             "prefixes_used": prefixes_used,
             "next_prefix_cursor": next_prefix_cursor,
+            "wayback_resume_keys": wayback_resume_keys,
             "errors": report.errors,
         }
         run_id = self.database.record_search_run(
@@ -586,6 +741,21 @@ class Orchestrator:
             next_prefix_cursor=next_prefix_cursor,
         )
 
+    def _ensure_startup_jobs_board(self) -> None:
+        """Register the virtual ``startup_jobs`` engineering feed board if absent."""
+
+        existing = self.database.list_boards(ats_platform="startup_jobs", limit=1)
+        if existing:
+            return
+        self.database.upsert_candidate_board(
+            CandidateBoard(
+                ats_platform="startup_jobs",
+                board_identifier="engineering",
+                candidate_url="https://startup.jobs/feeds/jobs?role=engineering",
+                discovery_source="direct_feed",
+            )
+        )
+
     def _persist_validation_result(
         self, result: BoardValidationResult
     ) -> None:
@@ -606,6 +776,10 @@ class Orchestrator:
             metadata=metadata,
             validated_at=result.validated_at,
         )
+        if result.candidate.ats_platform.lower() == "smartrecruiters" and metadata.get(
+            "canonical_board_identifier"
+        ):
+            self.database.merge_case_duplicate_boards()
 
     # ------------------------------------------------------------------
     # Mode C: poll
@@ -617,11 +791,21 @@ class Orchestrator:
         platforms: Iterable[str] | str | None = None,
         limit: int | None = None,
         force: bool = False,
+        tier: str = "all",
     ) -> PollRunResult:
         """Poll due boards (or all pollable boards when ``force`` is set)."""
 
+        normalized_tier = (tier or "all").strip().lower()
+        if normalized_tier not in {"all", "target"}:
+            raise ValueError(
+                f"Unsupported poll tier {tier!r}. Expected 'target' or 'all'."
+            )
+
         selected_platforms = _normalize_platforms(platforms)
         started_at = utc_now()
+
+        if "startup_jobs" in selected_platforms:
+            self._ensure_startup_jobs_board()
 
         if force:
             candidates = self.database.list_boards(
@@ -639,6 +823,13 @@ class Orchestrator:
             if board.ats_platform.lower() in platform_set
         ]
 
+        if normalized_tier == "target":
+            candidates = [
+                board
+                for board in candidates
+                if board.metadata.get("poll_tier") in {"target_region", None}
+            ]
+
         max_boards = max(
             1, int(getattr(self.polling_engine, "max_boards_per_run", 500))
         )
@@ -655,6 +846,7 @@ class Orchestrator:
             platforms=selected_platforms,
             force=force,
             status=status,
+            tier=normalized_tier,
         )
 
     # ------------------------------------------------------------------
@@ -663,18 +855,41 @@ class Orchestrator:
 
     async def search(
         self,
-        profile: SearchProfile,
+        profile: SearchProfile | UserProfileConfig,
         *,
         platforms: Iterable[str] | str | None = None,
         verify_links: bool = True,
         poll_due: bool = False,
         output_path: str | Path | None = None,
         limit: int | None = None,
+        track: str | None = None,
+        include_pending_boards: bool = False,
+        llm_judge: bool | None = None,
+        llm_model: str | None = None,
+        only_new: bool = False,
+        since_days: int | None = None,
+        ignored_urls_file: str | Path | None = None,
     ) -> SearchRunResult:
         """Match registered jobs, verify links, persist, and export Excel."""
 
         selected_platforms = _normalize_platforms(platforms)
         started_at = utc_now()
+
+        if isinstance(profile, UserProfileConfig):
+            track_profiles = build_search_profiles(profile, track=track)
+            all_profile_skills = tuple(
+                dict.fromkeys(
+                    [
+                        *profile.all_shared_skills,
+                        *(s for _, tp in track_profiles for s in tp.skills),
+                    ]
+                )
+            )
+            multi_track_mode = True
+        else:
+            track_profiles = [(profile.track_name or profile.role, profile)]
+            all_profile_skills = tuple(profile.skills)
+            multi_track_mode = False
 
         poll_result: PollRunResult | None = None
         if poll_due:
@@ -689,29 +904,240 @@ class Orchestrator:
         if limit is not None:
             jobs = jobs[: max(0, limit)]
 
+        ignored_path = ignored_urls_file or (
+            profile.ignored_urls_file if isinstance(profile, UserProfileConfig) else None
+        )
+        ignored_urls = load_ignored_urls(ignored_path)
+
         match_counts: Counter[str] = Counter(
             {category.value: 0 for category in MatchCategory}
         )
+        minimum_rank = _CATEGORY_RANK[self.minimum_category]
         matches: list[tuple[NormalizedJob, MatchResult]] = []
         match_updates: list[tuple[int, MatchResult]] = []
-        for job in jobs:
-            result = self.matching_engine.match(job, profile)
-            if job.id is not None:
+        enrichment_updates: list[tuple[int, str | None, list[str] | None]] = []
+        matched_by_track: Counter[str] = Counter()
+
+        multi_track_results = (
+            self.matching_engine.match_jobs_tracks(jobs, track_profiles)
+            if multi_track_mode
+            else None
+        )
+
+        prelim_results: list[tuple[NormalizedJob, MatchResult, str]] = []
+        for index, job in enumerate(jobs):
+            is_ignored = False
+            if ignored_urls:
+                job_urls = {
+                    normalize_ignored_url(url)
+                    for url in (
+                        job.job_posting_url,
+                        job.application_url,
+                        job.final_application_url,
+                    )
+                }
+                if job_urls & ignored_urls:
+                    is_ignored = True
+
+            if is_ignored:
+                track_label = (
+                    profile.track_name or profile.role
+                    if not multi_track_mode
+                    else "Ignored"
+                )
+                result = MatchResult(
+                    category=MatchCategory.NOT_RELEVANT,
+                    score=0.0,
+                    reason="Not relevant: URL is listed in ignored_urls_file",
+                )
+            elif multi_track_results is not None:
+                best_key, best_track_profile, best_result = multi_track_results[index]
+                track_label = best_track_profile.track_name or best_key
+                result = best_result.model_copy(
+                    update={"reason": f"[Track: {track_label}] {best_result.reason}"}
+                )
+            else:
+                track_label = profile.track_name or profile.role
+                result = self.matching_engine.match(job, profile)
+                if profile.track_name:
+                    result = result.model_copy(
+                        update={"reason": f"[Track: {profile.track_name}] {result.reason}"}
+                    )
+            prelim_results.append((job, result, track_label))
+
+        raw_data_by_id: dict[int, dict[str, Any] | None] = {}
+        judge_report: LLMJudgeReport | None = None
+        judge_settings = LLMJudgeSettings.from_settings(
+            self.settings,
+            enabled_override=llm_judge,
+            model_override=llm_model,
+        )
+
+        # Load raw_data only for relevant + high-potential rescue candidates so
+        # structured compensation currency traps (e.g. GBP-only Remote) are caught
+        # deterministically even with --no-llm-judge, and passed to Stage 2.5.
+        rescue_floor = judge_settings.rescue_min_score
+        primary_candidates = [
+            (job, res)
+            for job, res, _ in prelim_results
+            if job.id is not None
+            and res.category in (MatchCategory.STRONG_MATCH, MatchCategory.POSSIBLE_MATCH)
+        ]
+        rescue_candidates = [
+            (job, res)
+            for job, res, _ in prelim_results
+            if job.id is not None
+            and res.category is MatchCategory.WEAK_MATCH
+            and (res.score or 0.0) >= rescue_floor
+        ]
+        primary_candidates.sort(key=lambda item: item[1].score or 0.0, reverse=True)
+        rescue_candidates.sort(key=lambda item: item[1].score or 0.0, reverse=True)
+        candidate_cap = max(judge_settings.max_candidates, 300)
+        combined_candidates = [*primary_candidates, *rescue_candidates][:candidate_cap]
+        candidate_ids = [job.id for job, _ in combined_candidates if job.id is not None]
+        if candidate_ids:
+            raw_data_by_id = self.database.get_jobs_raw_data(candidate_ids)
+
+            profile_loc_groups = set().union(
+                *(_location_groups(" ".join(tp.locations)) for _, tp in track_profiles)
+            )
+            profile_targets_india = bool(
+                profile_loc_groups & ({"india", "apac"} | INDIA_CITY_GROUPS)
+            )
+            if profile_targets_india:
+                foreign_rejected_ids: set[int] = set()
+                for job, _ in combined_candidates:
+                    if job.id is None:
+                        continue
+                    region = detect_foreign_currency_region(
+                        job, raw_data_by_id.get(job.id)
+                    )
+                    if region is not None and region not in profile_loc_groups:
+                        foreign_rejected_ids.add(job.id)
+                if foreign_rejected_ids:
+                    prelim_results = [
+                        (
+                            job,
+                            MatchResult(
+                                category=MatchCategory.NOT_RELEVANT,
+                                score=0.0,
+                                reason=(
+                                    "Not relevant: foreign-currency compensation without "
+                                    "India or Global eligibility"
+                                ),
+                                matched_skills=res.matched_skills,
+                                missing_skills=res.missing_skills,
+                            )
+                            if job.id in foreign_rejected_ids
+                            else res,
+                            track_label,
+                        )
+                        for job, res, track_label in prelim_results
+                    ]
+                    combined_candidates = [
+                        (job, res)
+                        for job, res in combined_candidates
+                        if job.id not in foreign_rejected_ids
+                    ]
+
+        if judge_settings.enabled and judge_settings.max_candidates > 0 and combined_candidates:
+            shortlist_candidates = combined_candidates[: judge_settings.max_candidates]
+            matches_by_id = {
+                job.id: res
+                for job, res, _ in prelim_results
+                if job.id is not None
+            }
+            board_names = {
+                bid: (b.company_name or b.board_identifier)
+                for bid, b in board_map.items()
+            }
+            judge_report = await OllamaJudge(judge_settings).evaluate_shortlist(
+                [job for job, _ in shortlist_candidates],
+                matches_by_id,
+                target=profile,
+                raw_data_by_job_id=raw_data_by_id,
+                company_names_by_board_id=board_names,
+            )
+            if judge_report.cache_updates:
+                self.database.update_job_raw_metadata_batch(
+                    CACHE_RAW_DATA_KEY, judge_report.cache_updates
+                )
+                for jid, verdict_payload in judge_report.cache_updates.items():
+                    existing_raw = dict(raw_data_by_id.get(jid) or {})
+                    existing_raw[CACHE_RAW_DATA_KEY] = verdict_payload
+                    raw_data_by_id[jid] = existing_raw
+            prelim_results = [
+                (
+                    job,
+                    matches_by_id.get(job.id, res) if job.id is not None else res,
+                    track_label,
+                )
+                for job, res, track_label in prelim_results
+            ]
+
+        for job, result, track_label in prelim_results:
+            if result.category is not MatchCategory.NOT_RELEVANT:
+                new_summary: str | None = None
+                new_skills: list[str] | None = None
+                if not (job.summary or "").strip():
+                    extracted_summary = extract_job_summary(
+                        job.description, title=job.job_title
+                    )
+                    if extracted_summary:
+                        job.summary = extracted_summary
+                        new_summary = extracted_summary
+                if not job.skills:
+                    extracted_skills = extract_job_skills(
+                        job.job_title,
+                        job.description,
+                        extra_skills=all_profile_skills,
+                    )
+                    if extracted_skills:
+                        job.skills = extracted_skills
+                        new_skills = extracted_skills
+                if (new_summary is not None or new_skills is not None) and job.id is not None:
+                    enrichment_updates.append((job.id, new_summary, new_skills))
+
+            if _CATEGORY_RANK[result.category] >= minimum_rank:
+                matched_by_track[track_label] += 1
+
+            prev_category = _coerce_category(job.match_category)
+            changed = (
+                job.match_score != result.score
+                or prev_category is not result.category
+                or job.match_reason != result.reason
+            )
+            if job.id is not None and changed:
                 match_updates.append((job.id, result))
             job.match_score = result.score
             job.match_category = result.category
             job.match_reason = result.reason
             match_counts[result.category.value] += 1
             matches.append((job, result))
+
         if match_updates:
             self.database.update_job_matches_batch(match_updates)
+        if enrichment_updates:
+            self.database.update_job_enrichments_batch(enrichment_updates)
 
-        minimum_rank = _CATEGORY_RANK[self.minimum_category]
-        relevant = [
-            (job, result)
-            for job, result in matches
-            if _CATEGORY_RANK[result.category] >= minimum_rank
-        ]
+        cutoff: datetime | None = None
+        if since_days is not None or only_new:
+            window = since_days if since_days is not None else 7
+            cutoff = started_at - timedelta(days=max(0, window))
+
+        relevant: list[tuple[NormalizedJob, MatchResult]] = []
+        for job, result in matches:
+            if _CATEGORY_RANK[result.category] < minimum_rank:
+                continue
+            if cutoff is not None:
+                ref_dt = job.first_discovered_at or job.date_posted
+                if ref_dt is None:
+                    continue
+                if ref_dt.tzinfo is None:
+                    ref_dt = ref_dt.replace(tzinfo=started_at.tzinfo)
+                if ref_dt < cutoff:
+                    continue
+            relevant.append((job, result))
 
         link_pairs: list[tuple[NormalizedJob, ApplicationLinkCheck]] = []
         if verify_links and relevant:
@@ -754,13 +1180,15 @@ class Orchestrator:
             "completed" if failed_requests == 0 else "completed_with_errors"
         )
 
+        profile_dump = profile.model_dump(mode="json")
         summary = {
-            "profile": profile.model_dump(mode="json"),
+            "profile": profile_dump,
             "platforms": list(selected_platforms),
             "boards_considered": len(board_map),
             "jobs_considered": len(jobs),
             "match_counts": dict(match_counts),
             "relevant_jobs_found": len(relevant),
+            "matched_by_track": dict(matched_by_track),
             "minimum_export_category": self.minimum_category.value,
             "application_links_checked": len(link_pairs) if verify_links else 0,
             "application_link_status_counts": dict(link_status_counts),
@@ -768,12 +1196,16 @@ class Orchestrator:
             "failed_requests": failed_requests,
             "output_path": str(output),
             "poll": poll_result.to_dict() if poll_result else None,
+            "llm_judge": judge_report.to_dict() if judge_report else None,
         }
 
+        run_profile_record: SearchProfile | dict[str, Any] = (
+            profile if isinstance(profile, SearchProfile) else profile_dump
+        )
         run_id = self.database.record_search_run(
             SearchRun(
                 search_type="search",
-                search_profile=profile,
+                search_profile=run_profile_record,
                 discovery_source=(
                     "sqlite_registry" if poll_result is None else "poll+sqlite"
                 ),
@@ -799,10 +1231,20 @@ class Orchestrator:
         )
 
         export_kwargs: dict[str, Any] = {}
-        if isinstance(self.exporter, ExcelExporter) and limit is None:
-            export_kwargs["_board_map"] = board_map
-            if not verify_links:
-                export_kwargs["_jobs"] = jobs
+        if isinstance(self.exporter, ExcelExporter):
+            export_kwargs["include_pending_boards"] = include_pending_boards
+            if only_new:
+                export_kwargs["only_new"] = True
+            if since_days is not None:
+                export_kwargs["since_days"] = since_days
+            if ignored_urls:
+                export_kwargs["ignored_urls"] = ignored_urls
+            if raw_data_by_id:
+                export_kwargs["_raw_data_by_id"] = raw_data_by_id
+            if limit is None:
+                export_kwargs["_board_map"] = board_map
+                if not verify_links:
+                    export_kwargs["_jobs"] = jobs
 
         written = self.exporter.export(
             profile=profile,
@@ -830,6 +1272,8 @@ class Orchestrator:
             output_path=str(written),
             status=status,
             poll_report=poll_result.to_dict() if poll_result else None,
+            matched_by_track=dict(matched_by_track),
+            llm_judge=judge_report.to_dict() if judge_report else None,
         )
 
     def _select_boards(

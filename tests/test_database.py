@@ -482,3 +482,166 @@ def test_update_job_matches_batch_and_list_jobs_without_raw_data(db: Database) -
     assert len(lightweight) == 2
     assert all(item.raw_data is None for item in lightweight)
     assert db.get_jobs_raw_data([j1]) == {j1: {"original": True}}
+
+    # Diff-only persistence skips identical rows.
+    assert (
+        db.update_job_matches_batch(
+            [
+                (
+                    j1,
+                    MatchResult(
+                        category=MatchCategory.STRONG_MATCH,
+                        score=0.91,
+                        reason="Strong match: all cues matched",
+                    ),
+                ),
+                (
+                    j2,
+                    MatchResult(
+                        category=MatchCategory.NOT_RELEVANT,
+                        score=0.0,
+                        reason="Not relevant: excluded keyword",
+                    ),
+                ),
+            ]
+        )
+        == 0
+    )
+
+
+def test_case_insensitive_board_dedup_and_merge_cleanup(db: Database) -> None:
+    first_id = create_board(db, "ElevenLabs", status=BoardStatus.ACTIVE)
+    second_id = db.upsert_candidate_board(
+        CandidateBoard(
+            ats_platform="lever",
+            board_identifier="elevenlabs",
+            candidate_url="https://jobs.lever.co/elevenlabs",
+            discovery_source="github",
+        )
+    )
+    assert first_id == second_id
+    assert db.count_boards() == 1
+    assert db.get_board(first_id).board_identifier == "elevenlabs"
+
+    # Simulate legacy SQLite duplicates inserted bypassing upsert_candidate_board.
+    with db.conn:
+        db.conn.execute(
+            """
+            INSERT INTO company_boards (ats_platform, board_identifier, board_url, board_status)
+            VALUES ('ashby', 'M-KOPA', 'https://jobs.ashbyhq.com/M-KOPA', 'pending_validation'),
+                   ('ashby', 'm-kopa', 'https://jobs.ashbyhq.com/m-kopa', 'active')
+            """
+        )
+    mk_pending = db.conn.execute(
+        "SELECT id FROM company_boards WHERE board_identifier = 'M-KOPA'"
+    ).fetchone()[0]
+    mk_active = db.conn.execute(
+        "SELECT id FROM company_boards WHERE board_identifier = 'm-kopa'"
+    ).fetchone()[0]
+    db.upsert_job(
+        NormalizedJob(
+            company_board_id=mk_pending,
+            external_job_id="mk-1",
+            job_title="Python Developer",
+        )
+    )
+    db.upsert_job(
+        NormalizedJob(
+            company_board_id=mk_active,
+            external_job_id="mk-2",
+            job_title="Backend Engineer",
+        )
+    )
+
+    merged = db.merge_case_duplicate_boards()
+    assert merged == 1
+    assert db.get_board(mk_pending) is None
+    assert db.count_jobs(company_board_id=mk_active) == 2
+
+
+def test_list_boards_stratified_rotates_across_alphabet_and_platforms() -> None:
+    db = Database(":memory:")
+    try:
+        for slug in ("alpha", "beta", "gamma", "zeta"):
+            db.upsert_candidate_board(
+                CandidateBoard(
+                    ats_platform="lever",
+                    board_identifier=slug,
+                    candidate_url=f"https://jobs.lever.co/{slug}",
+                    discovery_source="test",
+                )
+            )
+        for slug in ("acme", "delta", "omega"):
+            db.upsert_candidate_board(
+                CandidateBoard(
+                    ats_platform="greenhouse",
+                    board_identifier=slug,
+                    candidate_url=f"https://boards.greenhouse.io/{slug}",
+                    discovery_source="test",
+                )
+            )
+        sample = db.list_boards_stratified(status=BoardStatus.PENDING_VALIDATION, limit=4)
+        assert len(sample) == 4
+        # Stratified round-robin must not be stuck solely on 'a'/'b' identifiers.
+        assert any(b.board_identifier in {"gamma", "zeta", "delta", "omega"} for b in sample)
+    finally:
+        db.close()
+
+
+def test_merge_case_duplicate_boards_handles_smartrecruiters_canonical_casing(tmp_path) -> None:
+    from openhire.models import CompanyBoard
+
+    db_path = tmp_path / "sr_dup.db"
+    db = Database(db_path)
+    try:
+        id_canva = db.upsert_candidate_board(
+            CompanyBoard(
+                ats_platform="smartrecruiters",
+                board_identifier="Canva",
+                board_url="https://jobs.smartrecruiters.com/Canva",
+                company_name="Canva",
+                board_status=BoardStatus.ACTIVE,
+            )
+        )
+        id_lower = db.upsert_candidate_board(
+            CompanyBoard(
+                ats_platform="smartrecruiters",
+                board_identifier="canva",
+                board_url="https://jobs.smartrecruiters.com/canva",
+                company_name="Canva",
+                board_status=BoardStatus.ACTIVE,
+            )
+        )
+        assert id_canva != id_lower
+        db.upsert_job(
+            NormalizedJob(
+                company_board_id=id_canva,
+                external_job_id="job-1",
+                job_title="Backend Engineer",
+                raw_data={"company": {"identifier": "Canva", "name": "Canva"}},
+            )
+        )
+        db.upsert_job(
+            NormalizedJob(
+                company_board_id=id_lower,
+                external_job_id="job-1",
+                job_title="Backend Engineer",
+            )
+        )
+        db.upsert_job(
+            NormalizedJob(
+                company_board_id=id_lower,
+                external_job_id="job-2",
+                job_title="Data Engineer",
+            )
+        )
+
+        merged = db.merge_case_duplicate_boards()
+        assert merged == 1
+        kept = db.get_board(id_canva)
+        assert kept is not None
+        assert kept.board_identifier == "Canva"
+        assert db.get_board(id_lower) is None
+        assert db.count_jobs(company_board_id=id_canva) == 2
+    finally:
+        db.close()

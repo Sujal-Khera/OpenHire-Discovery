@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+from urllib.parse import quote
 
-from ..models import BoardStatus, CandidateBoard, NormalizedJob
+import httpx
+
+from ..models import BoardStatus, CandidateBoard, CompanyBoard, NormalizedJob
 from .base import (
     ATSAdapterError,
     BaseATSAdapter,
+    FetchJobsResult,
     as_identifier,
     as_str,
     as_str_list,
     dedupe_strings,
+    extract_job_skills,
+    extract_job_summary,
     html_to_text,
     normalize_title,
     parse_epoch_millis,
@@ -27,6 +33,51 @@ class LeverAdapter(BaseATSAdapter):
     jobs_api_url_template = (
         "https://api.lever.co/v0/postings/{identifier}?mode=json"
     )
+    eu_api_base_url = "https://api.eu.lever.co"
+
+    def build_jobs_url(self, board: CandidateBoard | CompanyBoard | str) -> str:
+        candidate = self.identify_board(board)
+        if candidate is None:
+            raise ValueError(
+                f"Board does not belong to the {self.platform} adapter"
+            )
+        identifier = quote(candidate.board_identifier, safe="")
+        api_base = candidate.metadata.get("api_base_url")
+        if isinstance(api_base, str) and api_base.strip():
+            return f"{api_base.strip().rstrip('/')}/v0/postings/{identifier}?mode=json"
+        if candidate.metadata.get("region") == "eu":
+            return f"{self.eu_api_base_url}/v0/postings/{identifier}?mode=json"
+        return self.jobs_api_url_template.format(identifier=identifier)
+
+    async def _fetch_jobs(
+        self, candidate: CandidateBoard, client: httpx.AsyncClient
+    ) -> FetchJobsResult:
+        result = await super()._fetch_jobs(candidate, client)
+        if (
+            result.error is not None
+            and result.http_status == 404
+            and result.endpoint
+            and "api.lever.co" in result.endpoint
+        ):
+            eu_candidate = candidate.model_copy(
+                update={
+                    "metadata": {
+                        **candidate.metadata,
+                        "api_base_url": self.eu_api_base_url,
+                        "region": "eu",
+                    }
+                }
+            )
+            eu_result = await super()._fetch_jobs(eu_candidate, client)
+            if eu_result.error is None:
+                eu_result.metadata.update(
+                    {
+                        "api_base_url": self.eu_api_base_url,
+                        "region": "eu",
+                    }
+                )
+                return eu_result
+        return result
 
     def _extract_raw_jobs(self, payload: Any) -> list[dict[str, Any]]:
         if not isinstance(payload, list):
@@ -67,7 +118,9 @@ class LeverAdapter(BaseATSAdapter):
             job_title=title,
             normalized_title=normalize_title(title),
             description=description,
+            summary=extract_job_summary(description, title=title),
             locations=locations,
+            skills=extract_job_skills(title, description),
             employment_type=as_str(categories.get("commitment")),
             work_mode=as_str(raw_job.get("workplaceType")),
             job_posting_url=hosted_url,
@@ -79,25 +132,30 @@ class LeverAdapter(BaseATSAdapter):
 
     @staticmethod
     def _build_description(raw_job: Mapping[str, Any]) -> str | None:
-        """Keep Lever's description, additional text, and list sections.
+        """Keep Lever's description, opening, additional text, and list sections.
 
-        Lever can split a posting across ``descriptionPlain``,
-        ``additionalPlain`` and the ``lists`` array. The normalized description
-        retains all of those sections rather than silently dropping content.
+        Lever can split a posting across ``descriptionPlain``/``description``,
+        ``descriptionBodyPlain``/``descriptionBody``, ``openingPlain``/``opening``,
+        ``additionalPlain``/``additional``, and the ``lists`` array. When the
+        primary description is empty, ``lists[]`` and ``additional`` still
+        supply the full normalized description.
         """
 
         sections: list[str] = []
-        primary = as_str(raw_job.get("descriptionPlain")) or html_to_text(
-            raw_job.get("description")
+        primary = (
+            as_str(raw_job.get("descriptionPlain"))
+            or html_to_text(raw_job.get("description"))
+            or as_str(raw_job.get("descriptionBodyPlain"))
+            or html_to_text(raw_job.get("descriptionBody"))
         )
         if primary:
             sections.append(primary)
 
-        additional = as_str(raw_job.get("additionalPlain")) or html_to_text(
-            raw_job.get("additional")
+        opening = as_str(raw_job.get("openingPlain")) or html_to_text(
+            raw_job.get("opening")
         )
-        if additional:
-            sections.append(additional)
+        if opening and (not primary or opening not in primary):
+            sections.append(opening)
 
         lists = raw_job.get("lists")
         if isinstance(lists, list):
@@ -114,6 +172,12 @@ class LeverAdapter(BaseATSAdapter):
                     sections.append(heading)
                 elif content:
                     sections.append(content)
+
+        additional = as_str(raw_job.get("additionalPlain")) or html_to_text(
+            raw_job.get("additional")
+        )
+        if additional:
+            sections.append(additional)
 
         return "\n\n".join(sections) if sections else None
 
