@@ -1,0 +1,71 @@
+# Regional Preset: Global Remote (Location-Agnostic / Distributed Teams)
+# Usage: copy to `config/candidate_profile.yaml` and fill in your personal details.
+# Recommended OpenHire Discovery ATS priority: ashby, greenhouse, lever, workable, recruitee, rippling
+# Suggested discovery `locations`: ["Remote", "Remote Global", "Worldwide", "Anywhere"]
+
+identity:
+  full_name: "Your Full Name"
+  first_name: "First"
+  last_name: "Last"
+  email: "you@example.com"
+  country_code: "+1"
+  phone: "5550101234"
+  gender: "Prefer not to say"
+  date_of_birth: ""
+  city: "Remote"
+  state: ""
+  country: ""
+  postal_code: ""
+
+links:
+  linkedin: "https://www.linkedin.com/in/your-handle"
+  github: "https://github.com/your-handle"
+  portfolio: "https://your-portfolio.example.dev"
+
+education:
+  university: "Your University"
+  degree: "B.S."
+  major: "Computer Science"
+  graduation_year: 2026
+  cgpa: ""
+  cgpa_scale: ""
+
+employment_preferences:
+  current_company: "Student / Fresher"
+  years_of_experience: 0
+  experience_years: 0
+  experience_months: 0
+  salary_currency: "USD"
+  current_compensation: 0
+  expected_compensation: 70000
+  expected_stipend: 2500
+  notice_period_days: 0
+  available_to_join_days: 0
+  immediate_joiner: true
+  willing_to_relocate: false
+  preferred_cities:
+    - "Remote"
+    - "Remote Global"
+    - "Worldwide"
+    - "Anywhere"
+  work_authorized_countries: []
+  requires_sponsorship_countries: []
+
+resumes:
+  backend: "resumes/backend_resume.pdf"
+  ai_ml: "resumes/ai_ml_resume.pdf"
+  fullstack: "resumes/fullstack_resume.pdf"
+  default: "resumes/backend_resume.pdf"
+
+work_experience: []
+
+project_highlights:
+  - "Describe a concise backend, systems, or ML project highlight from your resume."
+
+policies:
+  auto_fill_eeo: "decline_to_answer"
+  max_applications_per_run: 10
+  min_delay_between_submits_sec: 20
+  llm_confidence_threshold: 0.85
+  ollama_endpoint: "http://localhost:11434"
+  ollama_model: "qwen3.5:2b"

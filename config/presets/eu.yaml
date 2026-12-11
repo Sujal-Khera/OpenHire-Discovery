@@ -1,0 +1,77 @@
+# Regional Preset: Europe / UK (Entry-Level / Internship / Early Career)
+# Usage: copy to `config/candidate_profile.yaml` and fill in your personal details.
+# Recommended OpenHire Discovery ATS priority: recruitee, workable, smartrecruiters, greenhouse, lever, ashby
+# Suggested discovery `locations`: ["Europe", "Germany", "Netherlands", "United Kingdom", "Berlin", "London", "Amsterdam", "Remote EU"]
+
+identity:
+  full_name: "Your Full Name"
+  first_name: "First"
+  last_name: "Last"
+  email: "you@example.com"
+  country_code: "+49"
+  phone: "15100000000"
+  gender: "Prefer not to say"
+  date_of_birth: ""
+  city: "Berlin"
+  state: "Berlin"
+  country: "Germany"
+  postal_code: "10115"
+
+links:
+  linkedin: "https://www.linkedin.com/in/your-handle"
+  github: "https://github.com/your-handle"
+  portfolio: "https://your-portfolio.example.dev"
+
+education:
+  university: "Your University"
+  degree: "B.Sc."
+  major: "Computer Science"
+  graduation_year: 2026
+  cgpa: "1.8"
+  cgpa_scale: "4.0"
+
+employment_preferences:
+  current_company: "Student / Fresher"
+  years_of_experience: 0
+  experience_years: 0
+  experience_months: 0
+  salary_currency: "EUR"
+  current_compensation: 0
+  expected_compensation: 55000
+  expected_stipend: 1800
+  notice_period_days: 0
+  available_to_join_days: 0
+  immediate_joiner: true
+  willing_to_relocate: true
+  preferred_cities:
+    - "Berlin"
+    - "Munich"
+    - "Amsterdam"
+    - "London"
+    - "Dublin"
+    - "Remote EU"
+    - "Remote"
+  work_authorized_countries:
+    - "EU"
+    - "Germany"
+  requires_sponsorship_countries:
+    - "United States"
+
+resumes:
+  backend: "resumes/backend_resume.pdf"
+  ai_ml: "resumes/ai_ml_resume.pdf"
+  fullstack: "resumes/fullstack_resume.pdf"
+  default: "resumes/backend_resume.pdf"
+
+work_experience: []
+
+project_highlights:
+  - "Describe a concise backend, systems, or ML project highlight from your resume."
+
+policies:
+  auto_fill_eeo: "decline_to_answer"
+  max_applications_per_run: 10
+  min_delay_between_submits_sec: 20
+  llm_confidence_threshold: 0.85
+  ollama_endpoint: "http://localhost:11434"
+  ollama_model: "qwen3.5:2b"

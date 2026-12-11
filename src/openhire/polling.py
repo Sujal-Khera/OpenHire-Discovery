@@ -36,19 +36,7 @@ UTC = timezone.utc
 
 DEFAULT_USER_AGENT = "OpenHireDiscovery/0.1 (+https://github.com/openhire-discovery)"
 DEFAULT_PRIORITY_REGIONS: tuple[str, ...] = (
-    "India",
-    "Bengaluru",
-    "Bangalore",
-    "Hyderabad",
-    "Pune",
-    "Chennai",
-    "Gurugram",
-    "Gurgaon",
-    "Noida",
-    "Mumbai",
-    "Kolkata",
-    "APAC",
-    "Remote India",
+    "Remote",
     "Remote Global",
 )
 

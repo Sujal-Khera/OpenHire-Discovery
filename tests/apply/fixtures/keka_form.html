@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Keka Careers — Backend Engineer</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .hidden { display: none; }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .select__control { border: 1px solid #94a3b8; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+    .select__menu { border: 1px solid #cbd5e1; background: #fff; }
+    .select__option { padding: 6px 10px; cursor: pointer; }
+    .keka-spinner { display: none; color: #2563eb; font-style: italic; }
+  </style>
+</head>
+<body>
+  <div id="keka-job-details">
+    <h1>Junior Backend Engineer — FinTech India</h1>
+    <p>Location: Bengaluru | Experience: 0-1 Years</p>
+    <button type="button" id="keka-apply-now">Apply Now</button>
+  </div>
+
+  <form id="keka-app-form" class="hidden" novalidate>
+    <div class="field">
+      <label for="keka_resume">Resume / CV *</label>
+      <input type="file" id="keka_resume" name="resume" accept=".pdf" required />
+      <div class="keka-spinner" id="keka-spinner">Parsing resume...</div>
+    </div>
+
+    <div class="field">
+      <label for="keka_name">Full Name *</label>
+      <input type="text" id="keka_name" name="fullName" required />
+    </div>
+
+    <div class="field">
+      <label for="keka_email">Email Address *</label>
+      <input type="email" id="keka_email" name="email" required />
+    </div>
+
+    <div class="field">
+      <label for="keka_phone">Phone Number *</label>
+      <input type="tel" id="keka_phone" name="mobile" required />
+    </div>
+
+    <div class="field">
+      <label for="keka_exp">Total Experience (Years) *</label>
+      <input type="number" id="keka_exp" name="experience" required />
+    </div>
+
+    <div class="field">
+      <label for="keka_cctc">Current CTC (INR) *</label>
+      <input type="text" id="keka_cctc" name="currentCtc" required />
+    </div>
+
+    <div class="field">
+      <label for="keka_ectc">Expected CTC (INR) *</label>
+      <input type="text" id="keka_ectc" name="expectedCtc" required />
+    </div>
+
+    <div class="field select-container" data-combobox-wrapper>
+      <label id="lbl-keka-notice" for="keka_notice">Notice Period *</label>
+      <div class="select__control" id="keka_notice_ctrl">
+        <span class="select__single-value" id="keka_notice_val" style="display:none;"></span>
+        <input type="text" id="keka_notice" role="combobox" aria-labelledby="lbl-keka-notice" aria-controls="keka_notice_list" aria-required="true" autocomplete="off" />
+      </div>
+      <div id="keka_notice_list" role="listbox" class="select__menu hidden">
+        <div role="option" class="select__option">Immediate</div>
+        <div role="option" class="select__option">15 days</div>
+        <div role="option" class="select__option">30 days</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="keka_relocate">Willing to Relocate *</label>
+      <select id="keka_relocate" name="relocate" required>
+        <option value="" disabled selected>-- Select --</option>
+        <option value="Yes">Yes</option>
+        <option value="No">No</option>
+      </select>
+    </div>
+
+    <fieldset class="field">
+      <legend>Are you legally authorized to work in India? *</legend>
+      <label><input type="radio" name="keka_auth" value="Yes" required /> Yes</label>
+      <label><input type="radio" name="keka_auth" value="No" /> No</label>
+    </fieldset>
+
+    <button type="submit" id="keka-submit">Submit Application</button>
+  </form>
+
+  <div class="keka-confirmation hidden" id="keka-done">Application submitted! Thank you for applying.</div>
+
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("keka-apply-now").addEventListener("click", () => {
+      document.getElementById("keka-app-form").classList.remove("hidden");
+    });
+
+    document.getElementById("keka_resume").addEventListener("change", (ev) => {
+      if (!ev.target.files || !ev.target.files.length) return;
+      const sp = document.getElementById("keka-spinner");
+      sp.style.display = "block";
+      setTimeout(() => {
+        document.getElementById("keka_name").value = "Misparsed Keka Name";
+        document.getElementById("keka_email").value = "misparsed.keka@example.com";
+        sp.style.display = "none";
+      }, 40);
+    });
+
+    const noticeInput = document.getElementById("keka_notice");
+    const noticeList = document.getElementById("keka_notice_list");
+    const noticeVal = document.getElementById("keka_notice_val");
+    document.getElementById("keka_notice_ctrl").addEventListener("click", () => noticeList.classList.remove("hidden"));
+    noticeInput.addEventListener("focus", () => noticeList.classList.remove("hidden"));
+    noticeList.querySelectorAll("[role='option']").forEach(opt => {
+      opt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        noticeVal.textContent = opt.textContent.trim();
+        noticeVal.style.display = "inline";
+        noticeInput.value = opt.textContent.trim();
+        noticeList.classList.add("hidden");
+      });
+    });
+
+    document.getElementById("keka-app-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("keka-done").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

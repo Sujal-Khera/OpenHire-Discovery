@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Lever — Apply for Backend Engineer</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .application-question { margin-bottom: 14px; }
+    .application-label { font-weight: 600; margin-bottom: 4px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Backend Engineer — Lever Demo</h1>
+  <form id="lever-form" novalidate>
+    <div class="application-question">
+      <div class="application-label">Resume/CV *</div>
+      <div class="application-field">
+        <input type="file" name="resume" id="lever_resume" aria-label="Resume/CV *" required />
+        <span class="resume-upload-success hidden" id="lever-parsed-ok">Resume parsed</span>
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Full name *</div>
+      <div class="application-field">
+        <input type="text" name="name" id="lever_name" aria-label="Full name *" required />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Email *</div>
+      <div class="application-field">
+        <input type="email" name="email" id="lever_email" aria-label="Email *" required />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Phone *</div>
+      <div class="application-field">
+        <input type="tel" name="phone" id="lever_phone" aria-label="Phone *" required />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">LinkedIn URL</div>
+      <div class="application-field">
+        <input type="url" name="urls[LinkedIn]" id="lever_linkedin" aria-label="LinkedIn URL" />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">GitHub URL</div>
+      <div class="application-field">
+        <input type="url" name="urls[GitHub]" id="lever_github" aria-label="GitHub URL" />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">Portfolio URL</div>
+      <div class="application-field">
+        <input type="url" name="urls[Portfolio]" id="lever_portfolio" aria-label="Portfolio URL" />
+      </div>
+    </div>
+
+    <!-- Custom Lever cards[] screening questions -->
+    <div class="application-question">
+      <div class="application-label">Years of Experience *</div>
+      <div class="application-field">
+        <input type="number" name="cards[0][field0]" id="lever_yoe" aria-label="Years of Experience *" required />
+      </div>
+    </div>
+
+    <div class="application-question">
+      <div class="application-label">How did you hear about us? *</div>
+      <div class="application-field">
+        <select name="cards[0][field1]" id="lever_source" aria-label="How did you hear about us? *" required>
+          <option value="" disabled selected>Select...</option>
+          <option value="LinkedIn">LinkedIn</option>
+          <option value="Company Career Page">Company Career Page</option>
+        </select>
+      </div>
+    </div>
+
+    <button type="submit" id="btn-submit">Submit application</button>
+  </form>
+
+  <div data-qa="application-confirmation" class="hidden" id="lever-done">
+    Application submitted! Thank you.
+  </div>
+
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("lever_resume").addEventListener("change", (ev) => {
+      if (!ev.target.files || !ev.target.files.length) return;
+      setTimeout(() => {
+        document.getElementById("lever_name").value = "Old Lever Name";
+        document.getElementById("lever_email").value = "old.lever@example.com";
+        document.getElementById("lever_phone").value = "1111111111";
+        document.getElementById("lever-parsed-ok").classList.remove("hidden");
+      }, 30);
+    });
+    document.getElementById("lever-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("lever-done").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

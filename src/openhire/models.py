@@ -238,7 +238,11 @@ def load_user_profile(path: str | Path) -> UserProfileConfig:
 
     profile_path = Path(path).expanduser()
     if not profile_path.exists():
-        raise FileNotFoundError(f"User profile file not found: {profile_path}")
+        raise FileNotFoundError(
+            f"User profile file not found: {profile_path}. "
+            "Copy config/user_profile.example.yaml (or a template from config/presets/) "
+            "to config/user_profile.yaml and customize your tracks."
+        )
     payload = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
     if payload is None:
         payload = {}

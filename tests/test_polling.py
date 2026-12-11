@@ -537,6 +537,7 @@ async def test_two_tier_regional_polling_schedules_and_tags_metadata() -> None:
             normal_interval_hours=24.0,
             non_priority_interval_hours=168.0,
             empty_interval_hours=60.0,
+            priority_regions=["India", "Bengaluru", "Remote", "Remote Global"],
         )
         transport = httpx.MockTransport(handler)
         async with httpx.AsyncClient(transport=transport) as client:

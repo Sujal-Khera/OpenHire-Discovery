@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mock ATS Application Form</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 24px auto; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .inline-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; margin-right: 12px; }
+    .hidden { display: none; }
+    .select-container { position: relative; width: 280px; }
+    .select__control { border: 1px solid #94a3b8; padding: 6px 10px; border-radius: 6px; cursor: pointer; background: #fff; }
+    .select__menu { border: 1px solid #cbd5e1; background: #fff; position: absolute; width: 100%; z-index: 10; }
+    .select__option { padding: 6px 10px; cursor: pointer; }
+    .select__option:hover { background: #e2e8f0; }
+    #confirmation { display: none; padding: 14px; background: #dcfce7; border: 1px solid #16a34a; border-radius: 8px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Backend Engineer Intern — Acme Labs</h1>
+  <form id="app-form" novalidate>
+    <!-- 1. File Upload (triggers simulated ATS auto-parse overwrite) -->
+    <div class="field">
+      <label for="resume_file">Resume / CV *</label>
+      <input type="file" id="resume_file" name="resume" accept=".pdf" required />
+      <span id="parse-status"></span>
+    </div>
+
+    <!-- 2. Text with <label for> (overwritten by auto-parse, must be corrected) -->
+    <div class="field">
+      <label for="full_name">Full Name *</label>
+      <input type="text" id="full_name" name="full_name" required />
+    </div>
+
+    <!-- 3. Email with enclosing <label> -->
+    <div class="field">
+      <label>
+        Email Address *
+        <input type="email" id="email" name="email" required />
+      </label>
+    </div>
+
+    <!-- 4. Tel with aria-label -->
+    <div class="field">
+      <input type="tel" id="phone" name="phone" aria-label="Phone Number *" required />
+    </div>
+
+    <!-- 5. URL with aria-labelledby -->
+    <div class="field">
+      <span id="lbl-linkedin">LinkedIn URL</span>
+      <input type="url" id="linkedin" name="linkedin" aria-labelledby="lbl-linkedin" />
+    </div>
+
+    <!-- 6. URL with placeholder fallback -->
+    <div class="field">
+      <input type="url" id="github" name="github" placeholder="GitHub URL" />
+    </div>
+
+    <!-- 7. Number -->
+    <div class="field">
+      <label for="yoe">Years of Experience *</label>
+      <input type="number" id="yoe" name="yoe" required />
+    </div>
+
+    <!-- 8. Date -->
+    <div class="field">
+      <label for="start_date">Available Start Date</label>
+      <input type="date" id="start_date" name="start_date" />
+    </div>
+
+    <!-- 9. Native <select> -->
+    <div class="field">
+      <label for="relocate">Willing to Relocate *</label>
+      <select id="relocate" name="relocate" required>
+        <option value="" disabled selected>-- Select --</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+      </select>
+    </div>
+
+    <!-- 10. Custom React/ARIA combobox -->
+    <div class="field select-container" data-combobox-wrapper>
+      <label id="lbl-notice-combo" for="notice_combo">Notice Period *</label>
+      <div class="select__control" id="notice_combo_wrapper">
+        <span class="select__placeholder" id="notice_placeholder">Select notice period...</span>
+        <span class="select__single-value" id="notice_single_val" style="display:none;"></span>
+        <input
+          type="text"
+          id="notice_combo"
+          role="combobox"
+          aria-labelledby="lbl-notice-combo"
+          aria-expanded="false"
+          aria-controls="notice_listbox"
+          aria-required="true"
+          autocomplete="off"
+        />
+      </div>
+      <div id="notice_listbox" role="listbox" class="select__menu hidden">
+        <div role="option" class="select__option" data-value="Immediate">Immediate</div>
+        <div role="option" class="select__option" data-value="15 days">15 days</div>
+        <div role="option" class="select__option" data-value="30 days">30 days</div>
+        <div role="option" class="select__option" data-value="60 days">60 days</div>
+      </div>
+    </div>
+
+    <!-- 11. Radio group (triggers conditional dynamic field reveal) -->
+    <fieldset class="field">
+      <legend>Are you legally authorized to work in India? *</legend>
+      <label class="inline-label"><input type="radio" name="india_auth" value="Yes" required /> Yes</label>
+      <label class="inline-label"><input type="radio" name="india_auth" value="No" /> No</label>
+    </fieldset>
+
+    <!-- Conditionally revealed required field when India Auth == Yes -->
+    <div class="field hidden" id="conditional-city-wrap">
+      <label for="current_city">Current City *</label>
+      <input type="text" id="current_city" name="current_city" required />
+    </div>
+
+    <!-- 12. Checkbox group -->
+    <fieldset class="field">
+      <legend>Preferred Work Cities</legend>
+      <label class="inline-label"><input type="checkbox" name="pref_cities" value="Bengaluru" /> Bengaluru</label>
+      <label class="inline-label"><input type="checkbox" name="pref_cities" value="Hyderabad" /> Hyderabad</label>
+      <label class="inline-label"><input type="checkbox" name="pref_cities" value="Remote" /> Remote</label>
+    </fieldset>
+
+    <!-- 13. Textarea (Tier 3 Ollama) -->
+    <div class="field">
+      <label for="why_role">Why do you want to join this role? *</label>
+      <textarea id="why_role" name="why_role" rows="3" required></textarea>
+    </div>
+
+    <!-- 14. Single checkbox -->
+    <div class="field">
+      <label class="inline-label">
+        <input type="checkbox" id="confirm_accurate" name="confirm_accurate" required />
+        I confirm all details are accurate *
+      </label>
+    </div>
+
+    <button type="submit" id="submit-btn">Submit Application</button>
+  </form>
+
+  <div id="confirmation" data-confirmation="true">
+    Thank you for applying! Your application has been received.
+  </div>
+
+  <script>
+    window.__submitCount = 0;
+
+    // Simulate ATS resume auto-parse overwriting fields after upload
+    document.getElementById("resume_file").addEventListener("change", function (ev) {
+      if (ev.target.files && ev.target.files.length > 0) {
+        setTimeout(() => {
+          document.getElementById("full_name").value = "Wrong AutoParsed Name";
+          document.getElementById("email").value = "wrong.autoparse@example.com";
+          document.getElementById("parse-status").textContent = "Parsed " + ev.target.files[0].name;
+        }, 40);
+      }
+    });
+
+    // Custom ARIA/React-Select combobox behavior
+    const comboInput = document.getElementById("notice_combo");
+    const comboList = document.getElementById("notice_listbox");
+    const singleVal = document.getElementById("notice_single_val");
+    const placeholder = document.getElementById("notice_placeholder");
+    const allOptions = Array.from(comboList.querySelectorAll("[role='option']"));
+
+    function openCombo() {
+      comboList.classList.remove("hidden");
+      comboInput.setAttribute("aria-expanded", "true");
+    }
+    function closeCombo() {
+      comboList.classList.add("hidden");
+      comboInput.setAttribute("aria-expanded", "false");
+    }
+    document.getElementById("notice_combo_wrapper").addEventListener("click", openCombo);
+    comboInput.addEventListener("focus", openCombo);
+    comboInput.addEventListener("input", () => {
+      openCombo();
+      const q = comboInput.value.trim().toLowerCase();
+      allOptions.forEach(opt => {
+        opt.style.display = (!q || opt.textContent.toLowerCase().includes(q)) ? "block" : "none";
+      });
+    });
+    allOptions.forEach(opt => {
+      opt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const val = opt.getAttribute("data-value");
+        singleVal.textContent = val;
+        singleVal.style.display = "inline";
+        placeholder.style.display = "none";
+        comboInput.value = val;
+        closeCombo();
+      });
+    });
+
+    // Conditional field reveal on radio change
+    document.querySelectorAll("input[name='india_auth']").forEach(radio => {
+      radio.addEventListener("change", () => {
+        const wrap = document.getElementById("conditional-city-wrap");
+        if (radio.value === "Yes" && radio.checked) {
+          wrap.classList.remove("hidden");
+        } else {
+          wrap.classList.add("hidden");
+        }
+      });
+    });
+
+    // Form submission handler
+    document.getElementById("app-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("confirmation").style.display = "block";
+    });
+  </script>
+</body>
+</html>

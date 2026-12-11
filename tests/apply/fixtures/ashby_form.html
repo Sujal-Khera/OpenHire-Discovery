@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Ashby — Software Engineer Application</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .hidden { display: none; }
+    .ashby-application-form-field-entry { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .ashby-yesno-group button { padding: 6px 14px; margin-right: 8px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+    .ashby-yesno-group button.selected { background: #2563eb; color: #fff; }
+    .select__control { border: 1px solid #94a3b8; padding: 6px 10px; border-radius: 6px; }
+    .select__menu { border: 1px solid #cbd5e1; background: #fff; }
+    .select__option { padding: 6px 10px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="ashby-overview">
+    <h1>Junior Backend Engineer — Ashby Org</h1>
+    <button type="button" id="ashby-apply-tab">Apply for this Job</button>
+  </div>
+
+  <form id="ashby-form" class="hidden" novalidate>
+    <div class="ashby-application-form-field-entry">
+      <label for="ashby_resume">Resume *</label>
+      <input type="file" id="ashby_resume" name="resume" required />
+    </div>
+
+    <div class="ashby-application-form-field-entry">
+      <label for="ashby_name">Full Name *</label>
+      <input type="text" id="ashby_name" name="name" required />
+    </div>
+
+    <div class="ashby-application-form-field-entry">
+      <label for="ashby_email">Email *</label>
+      <input type="email" id="ashby_email" name="email" required />
+    </div>
+
+    <div class="ashby-application-form-field-entry">
+      <label for="ashby_github">GitHub URL</label>
+      <input type="url" id="ashby_github" name="github" />
+    </div>
+
+    <div class="ashby-application-form-field-entry select-container" data-combobox-wrapper>
+      <label id="lbl-ashby-loc" for="ashby_loc">Current Location *</label>
+      <div class="select__control" id="ashby_loc_ctrl">
+        <span class="select__single-value" id="ashby_loc_val" style="display:none;"></span>
+        <input type="text" id="ashby_loc" role="combobox" aria-labelledby="lbl-ashby-loc" aria-controls="ashby_loc_list" aria-required="true" autocomplete="off" />
+      </div>
+      <div id="ashby_loc_list" role="listbox" class="select__menu hidden">
+        <div role="option" class="select__option">Bengaluru</div>
+        <div role="option" class="select__option">Hyderabad</div>
+        <div role="option" class="select__option">Remote</div>
+      </div>
+    </div>
+
+    <!-- Ashby-style Yes/No <button> pairs -->
+    <div class="ashby-application-form-field-entry ashby-yesno-group" id="ashby-india-auth" aria-required="true">
+      <label>Are you legally authorized to work in India? *</label>
+      <button type="button" data-val="Yes">Yes</button>
+      <button type="button" data-val="No">No</button>
+    </div>
+
+    <div class="ashby-application-form-field-entry ashby-yesno-group" id="ashby-us-sponsor" aria-required="true">
+      <label>Do you require US/EU visa sponsorship? *</label>
+      <button type="button" data-val="Yes">Yes</button>
+      <button type="button" data-val="No">No</button>
+    </div>
+
+    <fieldset class="ashby-application-form-field-entry">
+      <legend>Preferred Work Cities</legend>
+      <label><input type="checkbox" name="pref_cities" value="Bengaluru" /> Bengaluru</label>
+      <label><input type="checkbox" name="pref_cities" value="Pune" /> Pune</label>
+      <label><input type="checkbox" name="pref_cities" value="Remote" /> Remote</label>
+    </fieldset>
+
+    <button type="submit" id="ashby-submit">Submit Application</button>
+  </form>
+
+  <div data-testid="application-submitted" class="hidden" id="ashby-done">Application submitted!</div>
+
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("ashby-apply-tab").addEventListener("click", () => {
+      document.getElementById("ashby-form").classList.remove("hidden");
+    });
+
+    // Combobox behavior
+    const locInput = document.getElementById("ashby_loc");
+    const locList = document.getElementById("ashby_loc_list");
+    const locVal = document.getElementById("ashby_loc_val");
+    document.getElementById("ashby_loc_ctrl").addEventListener("click", () => locList.classList.remove("hidden"));
+    locInput.addEventListener("focus", () => locList.classList.remove("hidden"));
+    locList.querySelectorAll("[role='option']").forEach(opt => {
+      opt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        locVal.textContent = opt.textContent.trim();
+        locVal.style.display = "inline";
+        locInput.value = opt.textContent.trim();
+        locList.classList.add("hidden");
+      });
+    });
+
+    // Yes/No button pairs
+    document.querySelectorAll(".ashby-yesno-group").forEach(group => {
+      const btns = Array.from(group.querySelectorAll("button"));
+      btns.forEach(btn => {
+        btn.addEventListener("click", () => {
+          btns.forEach(b => {
+            b.classList.remove("selected");
+            b.setAttribute("aria-pressed", "false");
+          });
+          btn.classList.add("selected");
+          btn.setAttribute("aria-pressed", "true");
+        });
+      });
+    });
+
+    document.getElementById("ashby-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("ashby-done").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

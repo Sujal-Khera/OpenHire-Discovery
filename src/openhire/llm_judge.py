@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal, Mapping, Sequence
@@ -93,6 +94,7 @@ class LLMJudgeSettings:
     concurrency: int = 1
     description_max_chars: int = 2600
     think: bool = False
+    region_context: str = ""
 
     @classmethod
     def from_settings(
@@ -110,12 +112,18 @@ class LLMJudgeSettings:
             if enabled_override is not None
             else bool(raw.get("enabled", True))
         )
+        env_model = os.environ.get("OPENHIRE_OLLAMA_MODEL", "").strip()
+        env_endpoint = os.environ.get("OPENHIRE_OLLAMA_ENDPOINT", "").strip()
         model = (
             model_override.strip()
             if isinstance(model_override, str) and model_override.strip()
-            else str(raw.get("model") or "qwen3.5:2b").strip()
+            else str(raw.get("model") or env_model or "qwen3.5:2b").strip()
         )
-        endpoint = str(raw.get("endpoint") or "http://localhost:11434").strip().rstrip("/")
+        endpoint = (
+            str(raw.get("endpoint") or env_endpoint or "http://localhost:11434")
+            .strip()
+            .rstrip("/")
+        )
         max_candidates = raw.get("max_candidates", raw.get("max_jobs_per_search", 300))
         return cls(
             enabled=enabled,
@@ -128,6 +136,7 @@ class LLMJudgeSettings:
             concurrency=max(1, int(raw.get("concurrency", 1))),
             description_max_chars=max(400, int(raw.get("description_max_chars", 2600))),
             think=bool(raw.get("think", False)),
+            region_context=str(raw.get("region_context") or "").strip(),
         )
 
 
@@ -555,6 +564,11 @@ class OllamaJudge:
             compensation=compensation,
             description_max_chars=self.settings.description_max_chars,
         )
+        system_prompt = _SYSTEM_PROMPT
+        if self.settings.region_context:
+            system_prompt = (
+                f"{_SYSTEM_PROMPT}\nCandidate regional context: {self.settings.region_context}\n"
+            )
         response = await client.post(
             f"{self.settings.endpoint}/api/chat",
             json={
@@ -564,7 +578,7 @@ class OllamaJudge:
                 "format": "json",
                 "options": {"temperature": 0, "num_predict": 220},
                 "messages": [
-                    {"role": "system", "content": _SYSTEM_PROMPT},
+                    {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
             },

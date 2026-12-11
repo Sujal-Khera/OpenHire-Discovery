@@ -300,12 +300,22 @@ def _parse_collection_date(value: Any) -> datetime:
 
 
 def load_settings(path: str | Path | None = None) -> dict[str, Any]:
-    """Load ``config/settings.yaml`` (or a caller-supplied path)."""
+    """Load ``config/settings.yaml`` (or a caller-supplied path), falling back to ``settings.example.yaml``."""
 
     if path is None:
-        config_dir = os.environ.get("OPENHIRE_CONFIG_DIR", "config")
-        path = Path(config_dir) / "settings.yaml"
-    settings_path = Path(path)
+        config_dir = Path(os.environ.get("OPENHIRE_CONFIG_DIR", "config"))
+        settings_path = config_dir / "settings.yaml"
+        if not settings_path.exists():
+            example_path = config_dir / "settings.example.yaml"
+            if example_path.exists():
+                settings_path = example_path
+            else:
+                raise FileNotFoundError(
+                    f"Settings file not found at {settings_path}. "
+                    f"Copy {example_path} to {settings_path} before running OpenHire."
+                )
+    else:
+        settings_path = Path(path)
     with settings_path.open("r", encoding="utf-8") as handle:
         loaded = yaml.safe_load(handle) or {}
     if not isinstance(loaded, dict):

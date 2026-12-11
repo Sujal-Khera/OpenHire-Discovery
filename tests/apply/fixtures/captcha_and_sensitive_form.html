@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Conditional Notice, Sensitive Field & CAPTCHA Form</title>
+  <style>
+    body { font-family: sans-serif; max-width: 680px; margin: 24px auto; }
+    .field { margin-bottom: 14px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Junior Backend Engineer — SecureCorp</h1>
+  <form id="secure-form">
+    <div class="field">
+      <label for="resume_upload">Resume *</label>
+      <input type="file" id="resume_upload" name="resume" required />
+    </div>
+
+    <div class="field">
+      <label for="cand_name">Full Name *</label>
+      <input type="text" id="cand_name" name="full_name" required />
+    </div>
+
+    <div class="field">
+      <label for="cand_email">Email *</label>
+      <input type="email" id="cand_email" name="email" required />
+    </div>
+
+    <!-- Conditional notice period reveal -->
+    <fieldset class="field">
+      <legend>Are you currently serving a notice period? *</legend>
+      <label><input type="radio" name="serving_notice" value="Yes" required /> Yes</label>
+      <label><input type="radio" name="serving_notice" value="No" /> No</label>
+    </fieldset>
+
+    <div class="field hidden" id="notice-days-wrap">
+      <label for="notice_days">Notice period (days) *</label>
+      <input type="number" id="notice_days" name="notice_days" required />
+    </div>
+
+    <!-- Sensitive unconfigured field -->
+    <div class="field">
+      <label for="pan_card">Enter your PAN card number *</label>
+      <input type="text" id="pan_card" name="pan_card" required />
+    </div>
+
+    <!-- Active CAPTCHA iframe -->
+    <div class="field">
+      <iframe
+        title="reCAPTCHA"
+        src="https://www.google.com/recaptcha/api2/anchor?k=test"
+        width="304"
+        height="78"
+      ></iframe>
+    </div>
+
+    <button type="submit" id="submit-btn">Submit Application</button>
+  </form>
+
+  <script>
+    window.__submitCount = 0;
+    document.querySelectorAll("input[name='serving_notice']").forEach(r => {
+      r.addEventListener("change", () => {
+        const wrap = document.getElementById("notice-days-wrap");
+        if (r.value === "Yes" && r.checked) wrap.classList.remove("hidden");
+        else wrap.classList.add("hidden");
+      });
+    });
+    document.getElementById("secure-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+    });
+  </script>
+</body>
+</html>

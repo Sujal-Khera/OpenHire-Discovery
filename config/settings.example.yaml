@@ -1,0 +1,237 @@
+# Example runtime settings for OpenHire Discovery.
+# Copy to config/settings.yaml to customize discovery, polling, Ollama judge, and export settings.
+
+# Runtime settings for the local-first OpenHire Discovery application.
+# These are initial operating policies, not guarantees about ATS behaviour.
+
+app:
+  name: OpenHire Discovery
+  timezone: UTC
+
+database:
+  path: data/openhire.db
+
+http:
+  timeout_seconds: 30
+  max_connections: 20
+  max_connections_per_host: 2
+  max_retries: 3
+  backoff_base_seconds: 1.0
+  backoff_max_seconds: 60.0
+  jitter_seconds: 0.5
+  follow_redirects: true
+  user_agent: "OpenHireDiscovery/0.1 (+https://github.com/openhire-discovery)"
+
+discovery:
+  # Search engines are supplementary; the registry remains usable without them.
+  sources:
+    common_crawl: true
+    wayback: true
+    github: true
+    search_engine: false
+
+  # Source A: Common Crawl CDX URL index. Collections are discovered dynamically
+  # from collinfo.json; record and page limits keep wildcard queries bounded.
+  # Lever blocks Common Crawl's CCBot via robots.txt, so Lever discovery relies
+  # on Wayback CDX and seed lists rather than wasting Common Crawl retries.
+  # Letter prefixes (a-z) are rotated across runs to avoid SURT 0-9 / a* stalls.
+  common_crawl:
+    enabled: true
+    index_url: "https://index.commoncrawl.org/"
+    collinfo_url: "https://index.commoncrawl.org/collinfo.json"
+    skip_platforms:
+      - lever
+    max_collections: 1
+    max_records_per_pattern: 25
+    max_pages: 1
+    page_size: 25
+    prefixes:
+      - a
+      - b
+      - c
+      - d
+      - e
+      - f
+      - g
+      - h
+      - i
+      - j
+      - k
+      - l
+      - m
+      - n
+      - o
+      - p
+      - q
+      - r
+      - s
+      - t
+      - u
+      - v
+      - w
+      - x
+      - y
+      - z
+    include_numeric_prefixes: false
+    prefixes_per_run: 7
+    request_delay_seconds: 0.5
+
+  # Source B: Internet Archive Wayback CDX. Duplicate snapshots are collapsed
+  # by urlkey and the most recent capture timestamp is retained per board.
+  # Prefix buckets (a-z) spread queries across the alphabet and rotate per run.
+  wayback:
+    enabled: true
+    cdx_url: "https://web.archive.org/cdx/search/cdx"
+    max_records_per_pattern: 25
+    max_pages: 1
+    page_size: 25
+    from_timestamp: null
+    prefixes:
+      - a
+      - b
+      - c
+      - d
+      - e
+      - f
+      - g
+      - h
+      - i
+      - j
+      - k
+      - l
+      - m
+      - n
+      - o
+      - p
+      - q
+      - r
+      - s
+      - t
+      - u
+      - v
+      - w
+      - x
+      - y
+      - z
+    include_numeric_prefixes: false
+    prefixes_per_run: 7
+    request_delay_seconds: 0.5
+
+  # Source C: Public GitHub seed lists. Entries may be raw URLs or local paths.
+  # A mapping entry can also provide repository_url, license, collection_date,
+  # and an optional ats_platform hint for bare-slug files/JSON arrays.
+  github:
+    enabled: true
+    max_bytes: 10485760
+    seed_repositories: []
+    seed_files:
+      - source: data/india_focus_seeds.txt
+        license: unknown
+        collection_date: "2026-12-04"
+    seed_sources:
+      - raw_url: "https://raw.githubusercontent.com/Riley-Dorrington/job-board-aggregator/main/data/greenhouse_companies.json"
+        repository_url: "https://github.com/Riley-Dorrington/job-board-aggregator"
+        license: MIT
+        ats_platform: greenhouse
+      - raw_url: "https://raw.githubusercontent.com/Riley-Dorrington/job-board-aggregator/main/data/ashby_companies.json"
+        repository_url: "https://github.com/Riley-Dorrington/job-board-aggregator"
+        license: MIT
+        ats_platform: ashby
+      - raw_url: "https://raw.githubusercontent.com/Riley-Dorrington/job-board-aggregator/main/data/lever_companies.json"
+        repository_url: "https://github.com/Riley-Dorrington/job-board-aggregator"
+        license: MIT
+        ats_platform: lever
+      - raw_url: "https://raw.githubusercontent.com/yuvrajtiwary-bitmesraece/earlybird/main/src/main/resources/boards/seed-boards.csv"
+        repository_url: "https://github.com/yuvrajtiwary-bitmesraece/earlybird"
+        license: MIT
+        collection_date: "2026-12-07"
+      - raw_url: "https://raw.githubusercontent.com/yuvrajtiwary-bitmesraece/earlybird/main/src/main/resources/boards/discovered-boards.csv"
+        repository_url: "https://github.com/yuvrajtiwary-bitmesraece/earlybird"
+        license: MIT
+        collection_date: "2026-12-07"
+      - raw_url: "https://raw.githubusercontent.com/vishnunandan555/internscan/main/data/in/jobs.json"
+        repository_url: "https://github.com/vishnunandan555/internscan"
+        license: MIT
+        collection_date: "2026-12-07"
+
+  # Source D: Optional supplementary search. Disabled by default.
+  search_engine:
+    enabled: false
+    max_queries_per_run: 10
+    run_interval_hours: 168
+
+  # Shared politeness/retry policy for discovery HTTP requests.
+  rate_limits:
+    timeout_seconds: 30
+    max_retries: 2
+    backoff_base_seconds: 1.0
+    backoff_max_seconds: 30.0
+    jitter_seconds: 0.25
+
+validation:
+  # Live board validation policy (masterplan Sections 5 and 16.1).
+  timeout_seconds: 20
+  max_concurrency: 8
+  per_host_concurrency: 2
+  max_retries: 2
+  backoff_base_seconds: 1.0
+  backoff_max_seconds: 30.0
+  jitter_seconds: 0.25
+  follow_redirects: true
+
+polling:
+  # Suggested initial intervals from masterplan Section 7.4.
+  active_interval_hours: 12
+  normal_interval_hours: 24
+  non_priority_interval_hours: 168
+  empty_interval_hours: 60
+  failure_backoff_base_hours: 6
+  failure_backoff_max_hours: 168
+  newly_discovered_initial_poll: true
+  max_boards_per_run: 500
+  per_host_concurrency: 2
+  request_batch_size: 25
+  # Customize preferred locations/regions for priority polling
+  priority_regions:
+    - Remote
+    - Remote Global
+
+matching:
+  categories:
+    - strong_match
+    - possible_match
+    - weak_match
+    - not_relevant
+  # Stage 3 classification thresholds. possible_match also requires the job
+  # title to align with the requested role family (see masterplan Section 8.2).
+  strong_threshold: 0.75
+  possible_threshold: 0.60
+  weak_threshold: 0.30
+  minimum_export_category: possible_match
+
+llm_judge:
+  enabled: true
+  provider: ollama
+  model: "qwen3.5:2b"
+  endpoint: "http://localhost:11434"
+  timeout_seconds: 60
+  max_candidates: 300
+  rescue_min_score: 0.42
+  concurrency: 1
+  think: false
+  description_max_chars: 2600
+
+application_links:
+  verification_method: httpx
+  timeout_seconds: 20
+  max_retries: 2
+  follow_redirects: true
+
+export:
+  output_dir: output
+  filename_pattern: "OpenHire_{role}_{location}_{date}.xlsx"
+
+logging:
+  level: INFO
+  directory: logs
+  structured: true

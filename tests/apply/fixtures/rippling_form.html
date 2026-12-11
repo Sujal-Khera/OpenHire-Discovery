@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rippling ATS — Multi-Step Application</title>
+  <style>body { font-family: sans-serif; max-width: 700px; margin: 24px auto; } .hidden { display: none; } .field { margin-bottom: 12px; } label { display: block; font-weight: 600; }</style>
+</head>
+<body>
+  <div id="rp-overview">
+    <h1>Platform Engineer — Rippling Demo</h1>
+    <button type="button" id="rp-apply">Apply</button>
+  </div>
+  <form id="rp-form" class="hidden" novalidate>
+    <div id="rp-step-0">
+      <div class="field"><label for="rp_res">Resume *</label><input type="file" id="rp_res" name="resume" required /></div>
+      <div class="field"><label for="rp_name">Full Name *</label><input type="text" id="rp_name" name="name" required /></div>
+      <div class="field"><label for="rp_em">Email *</label><input type="email" id="rp_em" name="email" required /></div>
+      <button type="button" id="rp-next">Continue</button>
+    </div>
+    <div id="rp-step-1" class="hidden">
+      <div class="field">
+        <label for="rp_reloc">Willing to relocate? *</label>
+        <select id="rp_reloc" required>
+          <option value="" disabled selected>Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div class="field"><label for="rp_dob">Date of Birth *</label><input type="date" id="rp_dob" required /></div>
+      <button type="submit" id="rp-sub">Submit Application</button>
+    </div>
+  </form>
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("rp-apply").addEventListener("click", () => {
+      document.getElementById("rp-overview").classList.add("hidden");
+      document.getElementById("rp-form").classList.remove("hidden");
+    });
+    document.getElementById("rp-next").addEventListener("click", () => {
+      document.getElementById("rp-step-0").classList.add("hidden");
+      document.getElementById("rp-step-1").classList.remove("hidden");
+    });
+    document.getElementById("rp-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+    });
+  </script>
+</body>
+</html>

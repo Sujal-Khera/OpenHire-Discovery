@@ -164,7 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search.add_argument("--role", default=None, help="Target role title")
     search.add_argument(
-        "--location", default=None, help="Target location (for example India)"
+        "--location",
+        default=None,
+        help="Target location (e.g. Remote, United States, Europe, India)",
     )
     search.add_argument(
         "--skills", default=None, help="Comma-separated required skills"

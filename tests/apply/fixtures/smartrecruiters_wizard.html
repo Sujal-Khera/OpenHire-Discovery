@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>SmartRecruiters — Multi-Step Wizard</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .hidden { display: none; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div id="sr-overview">
+    <h1>Software Engineer — SmartRecruiters Demo</h1>
+    <button type="button" data-test="apply-button" id="sr-apply">I'm interested</button>
+  </div>
+
+  <div id="sr-wizard" class="hidden">
+    <!-- Step 0: Resume + Shadow DOM Personal Info -->
+    <div id="step-0">
+      <div class="field">
+        <label for="sr_resume">Resume / CV *</label>
+        <input type="file" id="sr_resume" name="resume" required />
+      </div>
+      <div class="field">
+        <oc-input id="sr_fn_host" label="First Name" required></oc-input>
+      </div>
+      <div class="field">
+        <label for="sr_email">Email *</label>
+        <input type="email" id="sr_email" name="email" required />
+      </div>
+      <button type="button" data-test="footer-next-button" id="sr-next">Next</button>
+    </div>
+
+    <!-- Step 1: Screening + Privacy Notice + Submit -->
+    <div id="step-1" class="hidden">
+      <div class="field">
+        <label for="sr_yoe">Years of Experience *</label>
+        <input type="number" id="sr_yoe" name="yoe" required />
+      </div>
+      <div class="field">
+        <label><input type="checkbox" id="sr_privacy" name="privacy" required /> I have read and agree to the Privacy Notice *</label>
+      </div>
+      <button type="submit" data-test="footer-submit-button" id="sr-submit">Submit</button>
+    </div>
+  </div>
+
+  <div data-test="application-confirmation" class="hidden" id="sr-done">Application submitted!</div>
+
+  <script>
+    window.__submitCount = 0;
+
+    // Shadow DOM web component <oc-input>
+    class OcInput extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: "open" });
+        const lbl = this.getAttribute("label") || "Field";
+        root.innerHTML = `<label part="label">${lbl}</label><input type="text" />`;
+      }
+      get inputEl() { return this.shadowRoot.querySelector("input"); }
+    }
+    customElements.define("oc-input", OcInput);
+
+    document.getElementById("sr-apply").addEventListener("click", () => {
+      document.getElementById("sr-overview").classList.add("hidden");
+      document.getElementById("sr-wizard").classList.remove("hidden");
+    });
+
+    document.getElementById("sr_resume").addEventListener("change", (ev) => {
+      if (!ev.target.files || !ev.target.files.length) return;
+      setTimeout(() => {
+        document.getElementById("sr_fn_host").inputEl.value = "OldShadowName";
+        document.getElementById("sr_email").value = "old.sr@example.com";
+      }, 30);
+    });
+
+    document.getElementById("sr-next").addEventListener("click", () => {
+      document.getElementById("step-0").classList.add("hidden");
+      document.getElementById("step-1").classList.remove("hidden");
+    });
+
+    document.getElementById("sr-submit").addEventListener("click", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("sr-done").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

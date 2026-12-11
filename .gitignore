@@ -40,3 +40,18 @@ Thumbs.db
 .vscode/
 .idea/
 
+# OpenHire Apply (personal profile, runtime state, browser profile, artifacts, resumes)
+config/candidate_profile.yaml
+data/apply_state.db
+data/applied_jobs.txt
+data/browser_profile/
+artifacts/
+resumes/*.pdf
+resumes/*.doc
+resumes/*.docx
+
+# Environment files
+.env
+.env.*
+!.env.example
+

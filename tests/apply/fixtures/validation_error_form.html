@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Validation Error Form</title>
+  <style>
+    .error { color: #dc2626; display: none; }
+  </style>
+</head>
+<body>
+  <form id="err-form" novalidate>
+    <label for="name">Full Name *</label>
+    <input type="text" id="name" required />
+    <div class="error" id="err-msg">Invalid phone format</div>
+    <button type="submit" id="submit-btn">Submit</button>
+  </form>
+  <script>
+    document.getElementById("err-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      document.getElementById("err-msg").style.display = "block";
+      document.getElementById("name").setAttribute("aria-invalid", "true");
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Greenhouse — Backend Engineer</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .hidden { display: none; }
+    .iti { position: relative; }
+    .iti__country-list { position: absolute; background: #fff; border: 1px solid #cbd5e1; list-style: none; padding: 4px; margin: 0; }
+    .iti__hide { display: none; }
+    .select__control { border: 1px solid #94a3b8; padding: 6px 10px; border-radius: 6px; }
+    .select__menu { border: 1px solid #cbd5e1; background: #fff; }
+    .select__option { padding: 6px 10px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h1>Backend Engineer — Greenhouse Demo</h1>
+  <form id="application_form" novalidate>
+    <div class="field">
+      <label for="resume">Resume/CV *</label>
+      <input type="file" id="resume" name="resume" required />
+    </div>
+    <div class="field">
+      <label for="first_name">First Name *</label>
+      <input type="text" id="first_name" name="first_name" required />
+    </div>
+    <div class="field">
+      <label for="last_name">Last Name *</label>
+      <input type="text" id="last_name" name="last_name" required />
+    </div>
+    <div class="field">
+      <label for="email">Email *</label>
+      <input type="email" id="email" name="email" required />
+    </div>
+    <div class="field iti">
+      <label for="phone">Phone *</label>
+      <button type="button" class="iti__selected-flag" id="iti_flag">+91</button>
+      <ul class="iti__country-list iti__hide" id="iti_list"><li>India (+91)</li></ul>
+      <input type="tel" id="phone" name="phone" required />
+    </div>
+
+    <!-- React-Select Combobox -->
+    <div class="field select-container" data-combobox-wrapper>
+      <label id="lbl-auth" for="gh_auth">Are you legally authorized to work in India? *</label>
+      <div class="select__control" id="gh_auth_ctrl">
+        <span class="select__single-value" id="gh_auth_val" style="display:none;"></span>
+        <input type="text" id="gh_auth" class="select__input" role="combobox" aria-labelledby="lbl-auth" aria-controls="gh_auth_list" aria-required="true" autocomplete="off" />
+      </div>
+      <div id="gh_auth_list" role="listbox" class="select__menu hidden">
+        <div role="option" class="select__option">Yes</div>
+        <div role="option" class="select__option">No</div>
+      </div>
+    </div>
+
+    <!-- EEO Dropdowns -->
+    <div class="field">
+      <label for="gh_hispanic">Are you Hispanic/Latino?</label>
+      <select id="gh_hispanic" name="hispanic">
+        <option value="" disabled selected>Select...</option>
+        <option value="Yes">Yes</option>
+        <option value="No">No</option>
+        <option value="Decline to self-identify">Decline to self-identify</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="gh_vet">Veteran Status</label>
+      <select id="gh_vet" name="veteran">
+        <option value="" disabled selected>Select...</option>
+        <option value="I am not a protected veteran">I am not a protected veteran</option>
+        <option value="I do not wish to answer">I do not wish to answer</option>
+      </select>
+    </div>
+
+    <!-- Optional 8-char security code prompt (hidden by default; shown when ?otp=1) -->
+    <div class="field hidden" id="otp-wrap">
+      <label for="security_code">Enter the 8-character verification code sent to your email *</label>
+      <input type="text" id="security_code" name="security_code" />
+    </div>
+
+    <button type="submit" id="submit_app">Submit application</button>
+  </form>
+
+  <div id="application_confirmation" class="hidden">Thank you for applying! Your application has been submitted.</div>
+
+  <script>
+    window.__submitCount = 0;
+    if (location.search.includes("otp=1")) {
+      document.getElementById("otp-wrap").classList.remove("hidden");
+    }
+    document.getElementById("iti_flag").addEventListener("click", () => {
+      document.getElementById("iti_list").classList.toggle("iti__hide");
+    });
+    const authInp = document.getElementById("gh_auth");
+    const authList = document.getElementById("gh_auth_list");
+    const authVal = document.getElementById("gh_auth_val");
+    document.getElementById("gh_auth_ctrl").addEventListener("click", () => authList.classList.remove("hidden"));
+    authInp.addEventListener("focus", () => authList.classList.remove("hidden"));
+    authList.querySelectorAll("[role='option']").forEach(opt => {
+      opt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        authVal.textContent = opt.textContent.trim();
+        authVal.style.display = "inline";
+        authInp.value = opt.textContent.trim();
+        authList.classList.add("hidden");
+      });
+    });
+    document.getElementById("application_form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("application_confirmation").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

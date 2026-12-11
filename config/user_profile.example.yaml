@@ -1,0 +1,199 @@
+# Example multi-track discovery profile for OpenHire Discovery.
+# Copy to config/user_profile.yaml and adjust locations, tracks, skills, and exclusions.
+
+# Multi-track user search profile for OpenHire Discovery.
+# Used via: python -m openhire search --profile config/user_profile.yaml [--track <name>]
+
+# Target locations for job matching (customize for your region, e.g. United States, Europe, India, Remote)
+locations:
+  - Remote
+  - Remote Global
+
+max_age_days: 180
+ignored_urls_file: data/applied_jobs.txt
+
+shared_skills:
+  core:
+    - Python
+    - FastAPI
+    - SQL
+    - REST APIs
+    - Git
+  secondary:
+    - Docker
+    - SQLite
+    - Pandas
+    - PyTorch
+    - Playwright
+    - ETL
+
+global_exclusions:
+  title_only:
+    - senior
+    - staff
+    - principal
+    - lead
+    - manager
+    - director
+    - architect
+    - sales
+    - marketing
+    - support
+  description_phrases:
+    - US-only
+    - must be located in the US
+
+tracks:
+  backend_intern:
+    name: Backend Developer Intern
+    enabled: true
+    role: Backend Developer Intern
+    alternative_titles:
+      - Backend Engineering Intern
+      - Backend Engineer Intern
+      - Software Engineer Intern
+      - Software Engineering Intern
+      - Python Developer Intern
+      - SDE Intern
+    core_skills:
+      - Python
+      - SQL
+      - REST APIs
+      - Git
+      - Java
+      - Go
+      - Node.js
+      - C++
+    bonus_skills:
+      - FastAPI
+      - Django
+      - Flask
+      - Docker
+      - PostgreSQL
+      - Redis
+      - SQLite
+    employment_types:
+      - Internship
+    open_to_similar_roles: true
+
+  junior_backend:
+    name: Junior Backend Engineer
+    enabled: true
+    role: Junior Backend Engineer
+    alternative_titles:
+      - Backend Engineer
+      - Software Engineer
+      - Software Engineer I
+      - Associate Software Engineer
+      - New Grad Software Engineer
+      - Python Developer
+      - Platform Engineer
+    core_skills:
+      - Python
+      - SQL
+      - REST APIs
+      - Git
+      - Java
+      - Go
+      - Node.js
+      - C++
+    bonus_skills:
+      - FastAPI
+      - Django
+      - Flask
+      - Docker
+      - PostgreSQL
+      - Redis
+    employment_types:
+      - Full-time
+    open_to_similar_roles: true
+
+  swe_fresher_generalist:
+    name: SWE / Fresher Generalist
+    enabled: true
+    role: Associate Software Engineer
+    alternative_titles:
+      - Software Engineer
+      - SDE-1
+      - SDE 1
+      - SDE Intern
+      - Graduate Engineer Trainee
+      - Technology Analyst
+      - Member of Technical Staff
+      - New Grad Software Engineer
+    core_skills:
+      - Python
+      - SQL
+      - REST APIs
+      - Git
+      - Java
+      - Go
+      - Node.js
+      - C++
+    bonus_skills:
+      - FastAPI
+      - Django
+      - Flask
+      - Docker
+      - PostgreSQL
+      - Redis
+      - SQLite
+      - Pandas
+    employment_types:
+      - Full-time
+      - Internship
+    open_to_similar_roles: true
+
+  data_etl_engineer:
+    name: Data & ETL Engineer
+    enabled: true
+    role: Junior Data Engineer
+    alternative_titles:
+      - Data Engineer
+      - ETL Developer
+      - Analytics Engineer
+      - Python Data Engineer
+      - Associate Data Engineer
+    core_skills:
+      - Python
+      - SQL
+      - ETL
+      - Git
+    bonus_skills:
+      - Pandas
+      - SQLite
+      - PostgreSQL
+      - Docker
+      - FastAPI
+    employment_types:
+      - Full-time
+      - Internship
+    open_to_similar_roles: true
+
+  ai_ml_python:
+    name: AI / ML Python Engineer
+    enabled: true
+    role: Junior AI Engineer
+    alternative_titles:
+      - AI Engineer
+      - Machine Learning Engineer
+      - Applied AI Engineer
+      - Python AI Developer
+      - ML Engineer Intern
+      - AI/ML Intern
+    core_skills:
+      - Python
+      - PyTorch
+      - REST APIs
+      - SQL
+      - Git
+    bonus_skills:
+      - FastAPI
+      - Docker
+      - Pandas
+      - PostgreSQL
+    employment_types:
+      - Full-time
+      - Internship
+    open_to_similar_roles: true
+

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Zoho Recruit — Careers Job Form</title>
+  <style>
+    body { font-family: sans-serif; max-width: 700px; margin: 24px auto; }
+    .hidden { display: none; }
+    .field { margin-bottom: 12px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <div id="zr-overview">
+    <h1>Python Data Engineer — Zoho Corp</h1>
+    <button type="button" id="zr-interested-btn">I'm interested</button>
+  </div>
+
+  <form id="zr-form" class="hidden" novalidate>
+    <div class="field zr-cv-upload">
+      <label for="zr_cv">Upload Resume / CV *</label>
+      <input type="file" id="zr_cv" name="cv_resume" required />
+    </div>
+
+    <div class="field">
+      <label for="zr_first">First Name *</label>
+      <input type="text" id="zr_first" name="First Name" required />
+    </div>
+
+    <div class="field">
+      <label for="zr_last">Last Name *</label>
+      <input type="text" id="zr_last" name="Last Name" required />
+    </div>
+
+    <div class="field">
+      <label for="zr_email">Email *</label>
+      <input type="email" id="zr_email" name="Email" required />
+    </div>
+
+    <div class="field">
+      <label for="zr_phone">Phone *</label>
+      <input type="tel" id="zr_phone" name="Phone" required />
+    </div>
+
+    <div class="field">
+      <label for="zr_city">Current City *</label>
+      <input type="text" id="zr_city" name="City" required />
+    </div>
+
+    <!-- Zoho built-in CAPTCHA widget -->
+    <div class="field zr-captcha" id="captcha">
+      <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='36'><rect width='120' height='36' fill='%23eee'/><text x='12' y='24' font-size='16'>CAPTCHA</text></svg>" alt="Zoho Captcha" />
+      <label for="zr_captcha_input">Enter Captcha *</label>
+      <input type="text" id="zr_captcha_input" name="captcha" required />
+    </div>
+
+    <button type="submit" id="zr-submit">Submit Application</button>
+  </form>
+
+  <div id="thankyou" class="zr-confirmation hidden">Application has been submitted. Thank you!</div>
+
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("zr-interested-btn").addEventListener("click", () => {
+      document.getElementById("zr-form").classList.remove("hidden");
+    });
+    document.getElementById("zr_cv").addEventListener("change", (ev) => {
+      if (!ev.target.files || !ev.target.files.length) return;
+      setTimeout(() => {
+        document.getElementById("zr_first").value = "WrongFirst";
+        document.getElementById("zr_email").value = "wrong.zoho@example.com";
+      }, 30);
+    });
+    document.getElementById("zr-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+      document.getElementById("thankyou").classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Keka Compound Multi-Input Form</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 24px auto; }
+    .form-group { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .row { display: flex; gap: 10px; align-items: center; }
+    .input-group { display: inline-flex; align-items: center; gap: 6px; }
+    .input-group-text { color: #475569; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>Associate Software Engineer — Keka Live Layout</h1>
+  <form id="keka-compound-form" novalidate>
+    <div class="form-group">
+      <label for="keka_resume">Resume *</label>
+      <input type="file" id="keka_resume" name="resume" required />
+    </div>
+
+    <div class="form-group">
+      <label for="keka_email">Email *</label>
+      <input type="email" id="keka_email" name="email" required />
+    </div>
+
+    <div class="form-group">
+      <label for="keka_gender">Gender *</label>
+      <select id="keka_gender" name="gender" required>
+        <option value="" disabled selected>Select Gender</option>
+        <option value="Male">Male</option>
+        <option value="Female">Female</option>
+        <option value="Non-binary">Non-binary</option>
+        <option value="Prefer not to say">Prefer not to say</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label for="keka_additional_docs">Additional Documents</label>
+      <input type="file" id="keka_additional_docs" name="additional_docs" />
+    </div>
+
+    <div class="form-group">
+      <label for="keka_dob">Date of Birth</label>
+      <input type="text" id="keka_dob" name="dob" placeholder="DD/MM/YYYY" />
+    </div>
+
+    <!-- Split Experience: Years input + Months select -->
+    <div class="form-group">
+      <label>Experience</label>
+      <div class="row">
+        <div class="input-group">
+          <input type="number" id="exp_years" name="exp_years" />
+          <span class="input-group-text">Years</span>
+        </div>
+        <div class="input-group">
+          <select id="exp_months" name="exp_months">
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="6">6</option>
+          </select>
+          <span class="input-group-text">Months</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Split Current Salary: Currency select + Amount input + Annual -->
+    <div class="form-group">
+      <label>Current Salary</label>
+      <div class="row">
+        <div class="input-group">
+          <select id="cur_curr" name="cur_curr">
+            <option value="INR" selected>INR</option>
+            <option value="USD">USD</option>
+          </select>
+        </div>
+        <div class="input-group">
+          <input type="number" id="cur_amt" name="cur_amt" />
+        </div>
+        <span class="input-group-text">Annual</span>
+      </div>
+    </div>
+
+    <!-- Split Expected Salary: Currency combobox + Amount input + Annual -->
+    <div class="form-group">
+      <label>Expected Salary</label>
+      <div class="row">
+        <div class="input-group">
+          <input type="text" id="exp_curr" role="combobox" aria-controls="exp_curr_list" value="INR" />
+          <div id="exp_curr_list" role="listbox" style="display:none;">
+            <div role="option">INR</div>
+            <div role="option">USD</div>
+          </div>
+        </div>
+        <div class="input-group">
+          <input type="number" id="exp_amt" name="exp_amt" />
+        </div>
+        <span class="input-group-text">Annual</span>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="avail_days">Available To Join (in days)</label>
+      <input type="number" id="avail_days" name="avail_days" />
+    </div>
+
+    <div class="form-group">
+      <label for="pref_loc">Preferred Location</label>
+      <select id="pref_loc" name="pref_loc">
+        <option value="" disabled selected>Select Location</option>
+        <option value="Bangalore">Bangalore</option>
+        <option value="Mumbai">Mumbai</option>
+        <option value="Delhi">Delhi</option>
+      </select>
+    </div>
+
+    <button type="submit" id="keka-compound-submit">Submit Application</button>
+  </form>
+
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("keka-compound-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+    });
+  </script>
+</body>
+</html>

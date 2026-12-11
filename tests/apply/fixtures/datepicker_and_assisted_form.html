@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Datepicker & Assisted Co-Pilot Fixture</title>
+  <style>
+    body { font-family: sans-serif; max-width: 720px; margin: 24px auto; }
+    .field { margin-bottom: 14px; position: relative; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .calendar-popup { display: none; border: 1px solid #cbd5e1; background: #fff; padding: 10px; width: 240px; margin-top: 4px; }
+    .day-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 8px; }
+    .calendar-day { padding: 4px; border: 1px solid #e2e8f0; background: #f8fafc; cursor: pointer; text-align: center; }
+    #confirmation { display: none; margin-top: 14px; padding: 10px; background: #dcfce7; }
+  </style>
+</head>
+<body>
+  <h1 class="form-title">Backend Engineer — Co-Pilot Test</h1>
+  <form id="copilot-form" novalidate>
+    <div class="field">
+      <label for="res_file">Resume *</label>
+      <input type="file" id="res_file" name="resume" required />
+    </div>
+
+    <div class="field">
+      <label for="full_name">Full Name *</label>
+      <input type="text" id="full_name" name="full_name" required />
+    </div>
+
+    <!-- 1. Native <input type="date"> -->
+    <div class="field">
+      <label for="start_date">Available Start Date *</label>
+      <input type="date" id="start_date" name="start_date" required />
+    </div>
+
+    <!-- 2. Editable DD/MM/YYYY text input that opens a popup calendar on focus -->
+    <div class="field">
+      <label for="dob_text">Date of Birth *</label>
+      <input type="text" id="dob_text" name="dob" placeholder="DD/MM/YYYY" required />
+      <div id="dob_popup" class="calendar-popup">
+        <span>Pick DOB</span>
+      </div>
+    </div>
+
+    <!-- 3. Readonly click-to-pick calendar UI (Year/Month/Day) -->
+    <div class="field">
+      <label for="grad_readonly">Graduation Date *</label>
+      <input type="text" id="grad_readonly" name="grad_date" readonly data-datepicker placeholder="DD/MM/YYYY" required />
+      <div id="grad_cal" class="calendar-popup" role="dialog">
+        <div style="display:flex; gap:6px;">
+          <select class="year-select" aria-label="Year">
+            <option value="2025">2025</option>
+            <option value="2026" selected>2026</option>
+            <option value="2027">2027</option>
+          </select>
+          <select class="month-select" aria-label="Month">
+            <option value="4">April</option>
+            <option value="5" selected>May</option>
+            <option value="6">June</option>
+          </select>
+        </div>
+        <div class="day-grid">
+          <button type="button" class="calendar-day" data-day="1">1</button>
+          <button type="button" class="calendar-day" data-day="15">15</button>
+          <button type="button" class="calendar-day" data-day="31">31</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Optional custom question for user manual edit learning in assisted mode -->
+    <div class="field">
+      <label for="referral">Referral Source</label>
+      <input type="text" id="referral" name="referral" />
+    </div>
+
+    <button type="submit" id="submit-btn">Submit Application</button>
+  </form>
+
+  <div id="confirmation" data-confirmation="true">Thank you for applying!</div>
+
+  <script>
+    const dobInp = document.getElementById("dob_text");
+    const dobPop = document.getElementById("dob_popup");
+    dobInp.addEventListener("focus", () => { dobPop.style.display = "block"; });
+    dobInp.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") dobPop.style.display = "none";
+    });
+    document.body.addEventListener("click", (e) => {
+      if (e.target !== dobInp && !dobPop.contains(e.target)) {
+        dobPop.style.display = "none";
+      }
+    });
+
+    const gradInp = document.getElementById("grad_readonly");
+    const gradCal = document.getElementById("grad_cal");
+    gradInp.addEventListener("click", () => { gradCal.style.display = "block"; });
+    gradCal.querySelectorAll(".calendar-day").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const y = gradCal.querySelector(".year-select").value;
+        const m = gradCal.querySelector(".month-select").value.padStart(2, "0");
+        const d = btn.getAttribute("data-day").padStart(2, "0");
+        gradInp.value = `${d}/${m}/${y}`;
+        gradCal.style.display = "none";
+      });
+    });
+
+    document.getElementById("copilot-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      document.getElementById("confirmation").style.display = "block";
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Workable — Application Form</title>
+  <style>body { font-family: sans-serif; max-width: 700px; margin: 24px auto; } .field { margin-bottom: 12px; } label { display: block; font-weight: 600; }</style>
+</head>
+<body>
+  <h1>Backend Engineer — Workable Demo</h1>
+  <form data-ui="application-form" id="wk-form" novalidate>
+    <div class="field"><label for="wk_res">Resume *</label><input type="file" id="wk_res" name="resume" required /></div>
+    <div class="field"><label for="wk_fn">First name *</label><input type="text" id="wk_fn" name="firstname" required /></div>
+    <div class="field"><label for="wk_ln">Last name *</label><input type="text" id="wk_ln" name="lastname" required /></div>
+    <div class="field"><label for="wk_em">Email *</label><input type="email" id="wk_em" name="email" required /></div>
+    <div class="field"><label for="wk_ph">Phone *</label><input type="tel" id="wk_ph" name="phone" required /></div>
+    <div class="field"><label for="wk_dob">Date of Birth *</label><input type="text" id="wk_dob" placeholder="DD/MM/YYYY" required /></div>
+    <button type="submit" id="wk-sub">Submit application</button>
+  </form>
+  <div data-ui="application-confirmation" style="display:none;">Application has been submitted!</div>
+  <script>
+    window.__submitCount = 0;
+    document.getElementById("wk-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.__submitCount += 1;
+    });
+  </script>
+</body>
+</html>

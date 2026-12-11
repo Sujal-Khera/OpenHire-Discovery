@@ -18,6 +18,11 @@ dependencies = [
     "respx>=0.21",
 ]
 
+[project.optional-dependencies]
+apply = [
+    "playwright>=1.49",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

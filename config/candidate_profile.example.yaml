@@ -1,0 +1,79 @@
+# Example candidate profile for OpenHire Apply.
+# Copy this file to `config/candidate_profile.yaml` (git-ignored) and fill in your details,
+# or start from a regional template in `config/presets/` (`india.yaml`, `us.yaml`, `eu.yaml`, `global_remote.yaml`).
+
+identity:
+  full_name: "Alex Doe"
+  first_name: "Alex"
+  last_name: "Doe"
+  email: "alex.doe@example.com"
+  country_code: "+1"
+  phone: "5550101234"
+  gender: "Prefer not to say"
+  date_of_birth: "2001-05-15"
+  city: "San Francisco"
+  state: "California"
+  country: "United States"
+  postal_code: "94105"
+
+links:
+  linkedin: "https://www.linkedin.com/in/alex-doe-example"
+  github: "https://github.com/alex-doe-example"
+  portfolio: "https://alexdoe.example.dev"
+
+education:
+  university: "Example State University"
+  degree: "B.S."
+  major: "Computer Science"
+  graduation_year: 2025
+  cgpa: "3.8"
+  cgpa_scale: "4.0"
+
+employment_preferences:
+  current_company: "Student / Fresher"
+  years_of_experience: 0
+  experience_years: 0
+  experience_months: 6
+  salary_currency: "USD"
+  current_compensation: 0
+  expected_compensation: 95000
+  expected_stipend: 4000
+  notice_period_days: 0
+  available_to_join_days: 0
+  immediate_joiner: true
+  willing_to_relocate: true
+  preferred_cities:
+    - "San Francisco"
+    - "New York"
+    - "Seattle"
+    - "Remote"
+  work_authorized_countries:
+    - "United States"
+  requires_sponsorship_countries: []
+
+resumes:
+  backend: "resumes/backend_resume.pdf"
+  ai_ml: "resumes/ai_ml_resume.pdf"
+  fullstack: "resumes/fullstack_resume.pdf"
+  default: "resumes/backend_resume.pdf"
+
+work_experience:
+  - company: "Example Cloud Labs"
+    role: "Software Engineering Intern"
+    start_date: "2024-05"
+    end_date: "2024-08"
+    highlights:
+      - "Built async Python backend services and REST APIs using FastAPI and PostgreSQL."
+      - "Reduced p95 API latency by 30% through query indexing and connection pooling."
+
+project_highlights:
+  - "Open Queue: Built an async task queue and webhook dispatcher in Python and SQLite handling 10k jobs/hour locally."
+  - "DocIndex: Implemented an automated document indexing and semantic search service using local embeddings."
+
+policies:
+  auto_fill_eeo: "decline_to_answer"
+  max_applications_per_run: 10
+  min_delay_between_submits_sec: 20
+  llm_confidence_threshold: 0.85
+  ollama_endpoint: "http://localhost:11434"
+  ollama_model: "qwen3.5:2b"
